@@ -1,0 +1,346 @@
+# Keeps the packages patched without anyone watching. See .github/auto-update/README.md.
+#
+# Changes to main go live, so this file is a way into the server. What keeps it narrow:
+# - no job has both a secret or a write token and package code running in it
+# - only "Put it live", "Check the build" and "Keep the clock running" can write, and only through release.mjs,
+#   which checks a change against main's own fixed rules (guard.mjs) before it commits
+# - only the two AI jobs see the key, and they can write nothing
+# - no outside event starts it: only the clock, or the owner's button
+name: Automatic updates
+
+on:
+  schedule:
+    - cron: '37 4 * * *'
+  workflow_dispatch:
+    inputs:
+      weekly:
+        description: Also look for updates that fix no known flaw
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: auto-update
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  UPSTREAM: finereli/whatsapp-mcp
+
+jobs:
+  watch:
+    name: Try WhatsApp
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+    outputs:
+      health: ${{ steps.probe.outputs.health }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - id: probe
+        run: node .github/auto-update/probe.mjs
+      - name: WhatsApp refused
+        if: steps.probe.outputs.health == 'down'
+        run: 'true'
+
+  look:
+    name: Look for updates
+    needs: watch
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      kind: ${{ steps.propose.outputs.kind }}
+      patch: ${{ steps.propose.outputs.patch }}
+      id: ${{ steps.propose.outputs.id }}
+      base: ${{ steps.propose.outputs.base }}
+      has_baileys: ${{ steps.propose.outputs.has_baileys }}
+      details: ${{ steps.propose.outputs.details }}
+      upstream_from: ${{ steps.propose.outputs.upstream_from }}
+      upstream_head: ${{ steps.propose.outputs.upstream_head }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - id: propose
+        run: node .github/auto-update/propose.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WHATSAPP: ${{ needs.watch.outputs.health || 'unknown' }}
+          FAST_LANE: ${{ vars.BAILEYS_FAST_LANE }}
+          WEEKLY: ${{ inputs.weekly }}
+
+  test:
+    name: Test the change
+    needs: [watch, look]
+    if: ${{ !cancelled() && needs.look.outputs.patch != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: true
+    permissions:
+      contents: read
+    outputs:
+      ok: ${{ steps.done.outputs.ok }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.look.outputs.base }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Apply the change
+        run: printf %s "$PATCH" | base64 -d | gunzip | git apply
+        env:
+          PATCH: ${{ needs.look.outputs.patch }}
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check the registry's signatures
+        run: npm audit signatures
+      - run: node scripts/vendor-bridge.mjs
+      - run: npm run typecheck
+      - run: npm test
+      - name: Build it without deploying
+        run: npx --no-install wrangler deploy --dry-run
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+      - id: probe
+        if: needs.look.outputs.has_baileys == 'true'
+        run: node .github/auto-update/probe.mjs
+      # A new Baileys must get through to WhatsApp. If nothing gets through today, a security fix may still go in.
+      - id: done
+        if: >-
+          needs.look.outputs.has_baileys != 'true' || steps.probe.outputs.health == 'ok' ||
+          (needs.look.outputs.kind == 'security' && needs.watch.outputs.health != 'ok')
+        run: echo "ok=true" >> "$GITHUB_OUTPUT"
+
+  review:
+    name: AI review
+    needs: [look, test]
+    if: ${{ !cancelled() && needs.test.outputs.ok == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    continue-on-error: true
+    environment: auto-update
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.review.outputs.verdict }}
+      essential: ${{ steps.review.outputs.essential }}
+      summary: ${{ steps.review.outputs.summary }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.look.outputs.base }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Collect the published differences
+        run: node .github/auto-update/collect.mjs packages "$RUNNER_TEMP/material.txt"
+        env:
+          DETAILS: ${{ needs.look.outputs.details }}
+      - id: review
+        run: node .github/auto-update/review.mjs packages "$RUNNER_TEMP/material.txt"
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
+
+  release:
+    name: Put it live
+    needs: [look, test, review]
+    if: >-
+      ${{ !cancelled() && needs.test.outputs.ok == 'true' && needs.review.outputs.verdict == 'pass' &&
+      (needs.look.outputs.kind != 'routine' || needs.review.outputs.essential == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.apply.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - id: apply
+        run: node .github/auto-update/release.mjs apply
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PATCH: ${{ needs.look.outputs.patch }}
+          BASE: ${{ needs.look.outputs.base }}
+          KIND: ${{ needs.look.outputs.kind }}
+
+  verify:
+    name: Check the build
+    needs: release
+    if: ${{ !cancelled() && needs.release.outputs.sha != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    continue-on-error: true
+    permissions:
+      contents: write
+      checks: read
+    outputs:
+      deploy: ${{ steps.verify.outputs.deploy }}
+      reverted: ${{ steps.verify.outputs.reverted }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - id: verify
+        run: node .github/auto-update/release.mjs verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.release.outputs.sha }}
+
+  upstream:
+    name: Read upstream (${{ needs.look.outputs.upstream_head }})
+    needs: look
+    if: ${{ !cancelled() && needs.look.outputs.upstream_head != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    continue-on-error: true
+    environment: auto-update
+    permissions:
+      contents: read
+    outputs:
+      tell_owner: ${{ steps.review.outputs.tell_owner }}
+      summary: ${{ steps.review.outputs.summary }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Collect the new commits
+        run: node .github/auto-update/collect.mjs upstream "$RUNNER_TEMP/material.txt"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_FROM: ${{ needs.look.outputs.upstream_from }}
+          UPSTREAM_HEAD: ${{ needs.look.outputs.upstream_head }}
+      - id: review
+        run: node .github/auto-update/review.mjs upstream "$RUNNER_TEMP/material.txt"
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
+
+  report:
+    name: Sum up
+    needs: [watch, look, test, review, release, verify, upstream]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      alert: ${{ steps.report.outputs.alert }}
+      text: ${{ steps.report.outputs.text }}
+      held: ${{ steps.report.outputs.held }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - id: report
+        run: node .github/auto-update/report.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SERVER_URL: ${{ secrets.SERVER_URL }}
+          WHATSAPP: ${{ needs.watch.outputs.health }}
+          DETAILS: ${{ needs.look.outputs.details }}
+          ID: ${{ needs.look.outputs.id }}
+          TEST_OK: ${{ needs.test.outputs.ok }}
+          VERDICT: ${{ needs.review.outputs.verdict }}
+          ESSENTIAL: ${{ needs.review.outputs.essential }}
+          REVIEW_SUMMARY: ${{ needs.review.outputs.summary }}
+          RELEASED: ${{ needs.release.outputs.sha }}
+          DEPLOY: ${{ needs.verify.outputs.deploy }}
+          REVERTED: ${{ needs.verify.outputs.reverted }}
+          TELL_OWNER: ${{ needs.upstream.outputs.tell_owner }}
+          UPSTREAM_SUMMARY: ${{ needs.upstream.outputs.summary }}
+          UPSTREAM_HEAD: ${{ needs.look.outputs.upstream_head }}
+
+  # The names of the next two are how later runs remember. See history.mjs.
+  held:
+    name: Held (${{ needs.report.outputs.held }})
+    needs: report
+    if: ${{ !cancelled() && needs.report.outputs.held != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: 'true'
+
+  # Fails on purpose: a failed run is what makes GitHub send its owner an email.
+  alert:
+    name: Needs your decision (${{ needs.report.outputs.alert }})
+    needs: report
+    if: ${{ !cancelled() && needs.report.outputs.alert != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: |
+          printf '### Needs your decision\n%s\n' "$TEXT" >> "$GITHUB_STEP_SUMMARY"
+          printf '::error title=Needs your decision::%s\n' "$TEXT"
+          exit 1
+        env:
+          TEXT: ${{ needs.report.outputs.text }}
+
+  alive:
+    name: Keep the clock running
+    needs: [report, release]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.release.outputs.sha == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: node .github/auto-update/release.mjs alive
+        env:
+          GH_TOKEN: ${{ github.token }}
