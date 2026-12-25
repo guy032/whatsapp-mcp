@@ -1,6 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "whatsapp-mcp",
+  "preview_urls": false,
   "main": "src/index.ts",
   "compatibility_date": "2025-09-01",
   "compatibility_flags": ["nodejs_compat"],
@@ -24,7 +25,7 @@
 
   // The OAuth provider's token store. Create it, then paste the id:
   //   npx wrangler kv namespace create OAUTH_KV
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "REPLACE_WITH_KV_NAMESPACE_ID" }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "a0ac572a032c4f2e8c16c3a0292216d9" }],
 
   // First history import decodes a lot of protobuf; the default CPU budget is too small. Needs Workers Paid.
   "limits": { "cpu_ms": 300000 },
