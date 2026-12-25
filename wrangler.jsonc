@@ -27,9 +27,6 @@
   //   npx wrangler kv namespace create OAUTH_KV
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "a0ac572a032c4f2e8c16c3a0292216d9" }],
 
-  // First history import decodes a lot of protobuf; the default CPU budget is too small. Needs Workers Paid.
-  "limits": { "cpu_ms": 300000 },
-
   // There is no daily pull: messages are encrypted with a key that exists only while someone is signed in,
   // so syncing happens when an agent asks (see "Things to know" in the README).
 
