@@ -1,6 +1,6 @@
 /**
  * Writes what the AI reviewer gets to read: the published differences between the old and new packages, or upstream's
- * new commits. It downloads and compares, and runs none of it. No key is present at this step.
+ * new commits. It downloads and compares, and runs none of it: this job is allowed to sign in to the AI service.
  *   node collect.mjs packages|upstream <file>
  */
 import { randomBytes } from 'node:crypto';

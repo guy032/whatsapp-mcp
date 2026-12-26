@@ -50,7 +50,7 @@ if (e.SERVER_URL) {
 }
 
 const parts = await brokenParts(['Look for updates', 'AI review', 'Read upstream']);
-if (parts.length) tell(`parts ${parts}`, `The automatic updates themselves need care: "${parts.join('" and "')}" failed three times in a row. If it is the AI part, check the key and its credit.`);
+if (parts.length) tell(`parts ${parts}`, `The automatic updates themselves need care: "${parts.join('" and "')}" failed three times in a row. If it is the AI part, check its sign-in and credit in the Claude Console.`);
 
 const told = await recentIds('Needs your decision');
 const fresh = reasons.filter((r) => r.id === shortHash('lock open') || !told.has(r.id)); // an open lock comes back daily

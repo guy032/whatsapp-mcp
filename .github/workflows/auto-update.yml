@@ -4,7 +4,7 @@
 # - no job has both a secret or a write token and package code running in it
 # - only "Put it live", "Check the build" and "Keep the clock running" can write, and only through release.mjs,
 #   which checks a change against main's own fixed rules (guard.mjs) before it commits
-# - only the two AI jobs see the key, and they can write nothing
+# - no AI key is stored: only the two AI jobs can sign in to the AI service, for minutes, and they can write nothing
 # - no outside event starts it: only the clock, or the owner's button
 name: Automatic updates
 
@@ -145,6 +145,7 @@ jobs:
     environment: auto-update
     permissions:
       contents: read
+      id-token: write # to sign in to the AI service, nothing in this repository
     outputs:
       verdict: ${{ steps.review.outputs.verdict }}
       essential: ${{ steps.review.outputs.essential }}
@@ -165,7 +166,9 @@ jobs:
       - id: review
         run: node .github/auto-update/review.mjs packages "$RUNNER_TEMP/material.txt"
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
           REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
 
   release:
@@ -236,6 +239,7 @@ jobs:
     environment: auto-update
     permissions:
       contents: read
+      id-token: write # to sign in to the AI service, nothing in this repository
     outputs:
       tell_owner: ${{ steps.review.outputs.tell_owner }}
       summary: ${{ steps.review.outputs.summary }}
@@ -256,7 +260,9 @@ jobs:
       - id: review
         run: node .github/auto-update/review.mjs upstream "$RUNNER_TEMP/material.txt"
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
           REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
 
   report:

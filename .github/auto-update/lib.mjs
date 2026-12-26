@@ -1,4 +1,4 @@
-/** Shared by the automatic-update scripts. Only Node built-ins: some of these run next to a key. */
+/** Shared by the automatic-update scripts. Only Node built-ins: some of these run where the AI sign-in is. */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdtempSync, readFileSync } from 'node:fs';
