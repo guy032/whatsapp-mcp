@@ -26,10 +26,10 @@ owner hears about them only if one fixes something that matters for a private co
   comes from the official registry with its hash; no package starts running code at install; exact versions stay exact;
   a package that was published with build proof still is.
 - **Checks**: registry signatures, types, tests, and a build without a deploy.
-- **AI review**: reads the published differences and can only hold a change back. It has no tools, its key is in no job
-  that runs package code, and a missing or unclear answer counts as a hold.
-- **Separation**: no job that runs package code has a secret or can write. Nothing from outside can start the workflow.
-  The actions it uses are pinned to exact commits.
+- **AI review**: reads the published differences and can only hold a change back. It has no tools, no job that runs
+  package code can sign in to it, and a missing or unclear answer counts as a hold.
+- **Separation**: no job that runs package code has a secret, can write, or can sign in anywhere. Nothing from outside
+  can start the workflow. The actions it uses are pinned to exact commits.
 
 ## When the owner gets an email
 
@@ -46,12 +46,34 @@ The same reason comes back at most once a week.
 ## Switching it on
 
 1. Merge this, then open the **Actions** tab and enable workflows. GitHub keeps them off in a fork until then.
-2. **Settings > Environments > New environment**, named `auto-update`, limited to the `main` branch. Add the secret
-   `ANTHROPIC_API_KEY` and the variable `REVIEW_MODEL` (a model name from Anthropic's model list). Without them nothing
-   goes in, and serious flaws still send an email.
-3. Optional, in **Settings > Secrets and variables > Actions**: the secret `SERVER_URL`, to have the lock checked daily,
+2. **Settings > Environments > New environment**, named `auto-update`, limited to the `main` branch.
+3. Let the AI review sign in without a stored key. In the Claude Console, open
+   [Workload identity](https://platform.claude.com/keys/workload-identity), press **Connect workload** and pick
+   **GitHub Actions**. Make the rule as narrow as it goes: audience `https://api.anthropic.com`, scope
+   `workspace:inference`, ten minutes, one workspace, and these claims, all of them:
+
+   | Claim | Value |
+   | --- | --- |
+   | `repository_id` | the number from `https://api.github.com/repos/OWNER/REPO` |
+   | `ref` | `refs/heads/main` |
+   | `environment` | `auto-update` |
+
+   The number stays the same if the repository is renamed, and nobody else can ever get it. If the Console asks for a
+   subject, it is `repo:OWNER@OWNER-ID/REPO@REPO-ID:environment:auto-update` for a repository made after July 15, 2026,
+   and `repo:OWNER/REPO:environment:auto-update` for an older one.
+4. Back in the `auto-update` environment, add these **variables**. None of them is a secret: they only work together
+   with GitHub's signature for this repository. Without them nothing goes in, and serious flaws still send an email.
+
+   | Variable | Value |
+   | --- | --- |
+   | `ANTHROPIC_FEDERATION_RULE_ID` | the rule's ID, starting with `fdrl_` |
+   | `ANTHROPIC_ORGANIZATION_ID` | the ID on the Console's [Organization](https://platform.claude.com/settings/organization) page |
+   | `REVIEW_MODEL` | a model name from Anthropic's model list |
+   | `ANTHROPIC_WORKSPACE_ID` | only if the rule covers more than one workspace |
+
+5. Optional, in **Settings > Secrets and variables > Actions**: the secret `SERVER_URL`, to have the lock checked daily,
    and the variable `BAILEYS_FAST_LANE`.
-4. In the **Actions** tab, open Automatic updates and press **Run workflow** once.
+6. In the **Actions** tab, open Automatic updates and press **Run workflow** once.
 
 To switch it off, open the same page and choose **Disable workflow**.
 
