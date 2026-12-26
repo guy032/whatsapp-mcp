@@ -12,7 +12,7 @@
     "test": "node --experimental-transform-types --no-warnings --import ./test/ts-resolve.mjs test/store.test.mts && node --experimental-transform-types --no-warnings --import ./test/ts-resolve.mjs --import ./test/cf-stubs.mjs test/mcp-numbers.test.mts"
   },
   "dependencies": {
-    "@cloudflare/workers-oauth-provider": "0.7.0",
+    "@cloudflare/workers-oauth-provider": "0.7.2",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@whiskeysockets/baileys": "7.0.2",
     "qrcode-generator": "^2.0.4",
