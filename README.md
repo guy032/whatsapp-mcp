@@ -140,7 +140,7 @@ The first version stored messages in plain text. The first sign-in after you dep
 
 **Search is exact words.** Words match whole (case and accents ignored), several words must all appear, "quoted words" must appear together in order, and a trailing `*` matches word starts (`flight*`). It isn't fuzzy, and it doesn't stem.
 
-**You get what WhatsApp sends.** The first link imports whatever history WhatsApp decides to hand a new device. It may not be everything. It only does this once per link. To import again, relink (your stored messages are kept, and a re-import fills in anything missing).
+**You get what WhatsApp sends.** The first link imports whatever history WhatsApp decides to hand a new device. It may not be everything. It only does this once per link. To import again, relink (your stored messages are kept, and a re-import fills in anything missing). The server asks for everything; people have reported getting up to about three years, and a phone can only send what it still holds itself.
 
 **Some chats show up as phone numbers.** WhatsApp doesn't give a linked device every contact name, and most of these are one-off messages from people you never saved. For the ones that matter, your agent can fix it: it lists the unnamed chats, looks the numbers up in your contacts with whatever contacts tool it already has (a Google Contacts or Gmail connector, for example), and saves the names. The server never connects to a contacts service itself. See "Naming chats" below.
 
@@ -231,6 +231,7 @@ Don't log a key, put one in a URL, or store one anywhere that outlives a session
 | `src/phone.ts` | Phone numbers in any format to WhatsApp jids. |
 | `src/whatsapp-do.ts` | The Durable Object. Holds the account record, unlocks with a key, runs Baileys sessions, exposes RPC methods for the Worker. |
 | `src/store.ts` | Schema, ingesting Baileys events into SQLite, every query, search, and the migration from the plaintext version. |
+| `src/history.ts` | Asking a new link for its full history, and knowing when all of it has arrived. |
 | `src/search-index.ts` | The keyed Bloom filters that let search skip blocks it can't match. |
 | `src/auth-state.ts` | Baileys auth state backed by the DO's SQLite and sealed (replaces `useMultiFileAuthState`). |
 | `src/mcp.ts` | The MCP tools, and the hint that points agents at the naming tools. |
@@ -247,7 +248,7 @@ Don't log a key, put one in a URL, or store one anywhere that outlives a session
 
 All WhatsApp traffic happens inside `runSession()` in `whatsapp-do.ts`. There are two kinds:
 
-- **Pairing** (`startPairing`). No credentials yet. Baileys emits QR strings, kept in memory and rendered to SVG by `pairStatus()`. After a scan WhatsApp closes the socket with code 515 (restart required), and the session reconnects with the new credentials. History arrives as `messaging-history.set` chunks with a `progress` percentage. The session ends when WhatsApp reports 100 percent and the stream has been quiet for a few seconds.
+- **Pairing** (`startPairing`). No credentials yet. Baileys emits QR strings, kept in memory and rendered to SVG by `pairStatus()`. After a scan WhatsApp closes the socket with code 515 (restart required), and the session reconnects with the new credentials. History arrives as `messaging-history.set` chunks with a `progress` percentage. The recent part (about three months) comes first and the older part (`FULL` chunks) after it. The session ends when both report 100 percent, or when nothing more has come for three minutes, or after 13 minutes. Chunks that arrive later wait at WhatsApp, and the next pulls collect them. See `history.ts`.
 - **Pull** (`pull`). Reconnects with stored credentials. WhatsApp delivers whatever it queued while we were away, then signals `receivedPendingNotifications`. The session ends after a few quiet seconds.
 
 Callers share one session: a second `pull()` while one is running gets the same promise.
@@ -307,7 +308,7 @@ These all cost real time to find. Read them before touching the Baileys parts.
    - Timers: Node timers have `.unref()` and workerd's don't. `polyfills.ts` adds it. It must be the first import in both the Worker and the Durable Object module.
 2. **`lru-cache` autopurge breaks the first import.** Baileys creates caches with `ttlAutopurge: true`, which starts one `setTimeout` per entry. workerd allows 10,000 pending timers per object, and the first history sync blows through that with `QuotaExceededError`. `lru-shim.ts` turns autopurge off. Expired entries are still dropped lazily on access.
 3. **QR pairing never sets `creds.registered`.** That flag belongs to the mobile registration flow. "Is this linked" is `creds.me?.id`.
-4. **History comes once per link.** If a first import fails halfway, that history is gone until you relink. Don't ship a change to ingest code without testing it against a real first link.
+4. **History comes once per link.** If a first import fails halfway, that history is gone until you relink. Don't ship a change to ingest code without testing it against a real first link. Baileys tells WhatsApp it has a chunk before downloading it, so a session gives one that is halfway in up to a minute to land before it ends. How much is sent is settled by what the device asks for while linking (`askForFullHistory` in `history.ts`), so changing that does nothing for an existing link.
 5. **Group senders arrive in two places.** Live messages have `key.participant`. History messages put it on `msg.participant`. Read both.
 6. **Pin Baileys exactly, and keep it current.** Each release announces a fixed WhatsApp Web version, and WhatsApp stops accepting old ones without notice: every connection closes with 405. `wa-version.ts` then switches to the version web.whatsapp.com is serving. The hourly check in `canary.ts` emails the operator when that starts happening.
 7. **Deploys don't evict a busy Durable Object.** An object with an active session keeps running old code until the session ends. Renaming the class with a migration didn't evict it either. If you've shipped a fix and the object still misbehaves, stop sending it requests and wait three to five minutes. Every probe, including `/debug`, resets its idle timer, so polling a stale object keeps it stale. Baileys also leaks interval timers when a socket closes; `finish()` in `whatsapp-do.ts` clears them so the object can go idle at all.

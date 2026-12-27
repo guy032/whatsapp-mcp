@@ -348,6 +348,9 @@ export interface SearchHit { id: string; chat: string; chat_name: string; ts: nu
 
 interface Snapshot { chats: Map<string, ChatRec>; contacts: Map<string, ContactRec>; customs: Map<string, string> }
 
+/** How much older than the newest known message a late one can be and still count as new (see whatsNew). */
+const LATE_S = 3 * 86_400;
+
 export class Store {
   private snap: Snapshot | null = null;
   private stats: Map<string, { n: number; last: number }> | null = null;
@@ -885,20 +888,27 @@ export class Store {
    * arrivals, so a backlog WhatsApp delivers late still shows up once, where a timestamp would skip it. Without a
    * cursor it falls back to messages sent in the last `since` seconds. Reactions are left out.
    * (If the newest message is deleted, SQLite can hand its rowid to the next one; that one message could be missed.)
+   * A relink imports old history, which arrives now but isn't news: messages sent well before the newest one known at
+   * the cursor are counted in `older` and left out of the rest.
    */
   whatsNew(opts: { after?: number; since?: number; perChat: number; maxChats: number }) {
     const s = this.snapshot();
     const cursor = this.sql.exec<{ n: number | null }>(`SELECT MAX(rowid) AS n FROM messages`).toArray()[0]?.n ?? 0;
     type Group = { cid: string; count: number; last: number };
     let groups: Group[];
+    let older = 0;
     let rowsFor: (cid: string) => { id: string; ts: number; from_me: number; sender: string | null; type: string; data: ArrayBuffer }[];
     if (opts.after !== undefined) {
       const after = opts.after;
+      // read from the index, which holds ts and rowid, so no message is loaded for this
+      const known = after >= cursor ? 0 : this.sql.exec<{ t: number | null }>(`SELECT MAX(ts) AS t FROM messages INDEXED BY messages_chat_ts WHERE rowid <= ?`, after).toArray()[0]?.t ?? 0;
+      const from = Math.min(known, Date.now() / 1000) - LATE_S; // a wrong clock somewhere must not hide what follows
+      if (known) older = this.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM messages WHERE rowid > ? AND ts < ? AND type != 'reaction'`, after, from).toArray()[0].n;
       groups = this.sql.exec<{ chat: string; n: number; last: number }>(
-        `SELECT chat, COUNT(*) AS n, MAX(ts) AS last FROM messages WHERE rowid > ? AND type != 'reaction' GROUP BY chat`, after,
+        `SELECT chat, COUNT(*) AS n, MAX(ts) AS last FROM messages WHERE rowid > ? AND ts >= ? AND type != 'reaction' GROUP BY chat`, after, from,
       ).toArray().map((r) => ({ cid: r.chat, count: r.n, last: r.last }));
       rowsFor = (cid) => this.sql.exec<any>(
-        `SELECT id, ts, from_me, sender, type, data FROM messages WHERE rowid > ? AND chat = ? AND type != 'reaction' ORDER BY rowid DESC LIMIT ?`, after, cid, opts.perChat,
+        `SELECT id, ts, from_me, sender, type, data FROM messages WHERE rowid > ? AND chat = ? AND ts >= ? AND type != 'reaction' ORDER BY rowid DESC LIMIT ?`, after, cid, from, opts.perChat,
       ).toArray();
     } else {
       const since = opts.since ?? 0;
@@ -923,7 +933,7 @@ export class Store {
       return { jid, name: this.nameOf(jid, s).name, group: Boolean(rec?.group), count: g.count, messages };
     });
     const rest = groups.slice(opts.maxChats).map((g) => ({ name: this.nameOf(s.chats.get(g.cid)?.jid ?? g.cid, s).name, count: g.count }));
-    return { cursor, total: groups.reduce((n, g) => n + g.count, 0), chats: shown, rest };
+    return { cursor, total: groups.reduce((n, g) => n + g.count, 0), older, chats: shown, rest };
   }
 
   private blobOf(chat: string, id: string): { cid: string; ts: number; blob: MsgBlob } | null {
