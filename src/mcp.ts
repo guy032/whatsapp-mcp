@@ -266,10 +266,11 @@ function buildServer(wa: DurableObjectStub<WhatsAppStore>, env: Env, origin: str
       if (cursor && after === undefined) return { ...text(`"${cursor}" isn't a cursor from whats_new. Leave it out to look back by hours.`), isError: true };
       const since = Math.floor(Date.now() / 1000) - hours * 3600;
       const r = (await wa.whatsNew({ after, since, perChat: per_chat, maxChats: max_chats })) as {
-        cursor: number; total: number; rest: { name: string; count: number }[];
+        cursor: number; total: number; older?: number; rest: { name: string; count: number }[];
         chats: { jid: string; name: string; group: boolean; count: number; messages: Record<string, any>[] }[];
       };
-      const next = `Next time, pass cursor "c${r.cursor}" to get only what arrives after this.`;
+      const older = r.older ? `${r.older} older messages from the phone's history were also added since then. They aren't new, so they aren't listed; get_messages and search_messages have them. ` : '';
+      const next = `${older}Next time, pass cursor "c${r.cursor}" to get only what arrives after this.`;
       const span = after !== undefined ? 'since your last check' : `in the last ${hours} hours`;
       // never a plain "nothing new" while the newest messages may not have arrived yet
       if (!r.total && stillDelivering) return text(`WhatsApp is still delivering a backlog of older messages, so nothing ${span} has arrived yet. That doesn't mean nothing was sent: call whats_new again in a minute${after !== undefined ? ' with the same cursor' : ''}. ${next}`);
@@ -461,7 +462,7 @@ function buildServer(wa: DurableObjectStub<WhatsAppStore>, env: Env, origin: str
     },
     async () => {
       await wa.logout();
-      return text(`Unlinked. Ask the owner to open ${origin}/setup and scan the QR code (WhatsApp > Settings > Linked Devices > Link a Device). History is re-imported on the new link; stored messages are kept.`);
+      return text(`Unlinked. Ask the owner to open ${origin}/setup and scan the QR code (WhatsApp > Settings > Linked Devices > Link a Device). History is re-imported on the new link, as far back as WhatsApp sends it (up to about three years, and only what the phone still holds); stored messages are kept. Older parts can keep arriving for a while: keep WhatsApp open on the phone, and call sync_now later to collect them.`);
     },
   );
 

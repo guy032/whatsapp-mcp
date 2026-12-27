@@ -7,6 +7,8 @@ import { WriteTally, countingSql, keyType } from '../src/write-tally.ts';
 import { mintMediaLink, readMediaLink, readSession } from '../src/auth.ts';
 import { NO_BACKLOG_SIGNAL, failureHint, pullFailed } from '../src/pull-outcome.ts';
 import { decide } from '../src/canary-state.ts';
+import { generateRegistrationNode, initAuthCreds, proto } from '@whiskeysockets/baileys';
+import { askForFullHistory } from '../src/history.ts';
 import { createAccount, KDF_ITERATIONS, KEY_STRETCH, newToken, PBKDF2_PASS, openAccount, rewrap, tokenId, unwrapForToken, Vault, wrapForToken } from '../src/vault.ts';
 
 // ---------- a SqlStorage lookalike ----------
@@ -761,6 +763,15 @@ for (const [i, cc, want] of cases) check(`toJid(${JSON.stringify(i)}, ${cc})`, t
   const away: any = await downloadMedia({ url: 'https://mmg.whatsapp.net/x', key: Buffer.alloc(32).toString('base64'), k: 'image' } as any, 1e6);
   check('a redirect off WhatsApp\'s servers is not followed', !away.ok && asked.join() === 'mmg.whatsapp.net', { away, asked });
   globalThis.fetch = real;
+}
+
+// Baileys has no option for how far back a new link asks, so history.ts adds it where Baileys encodes the request.
+// This reads the request the real Baileys would send, so an update that changes how it is built shows up here.
+{
+  askForFullHistory();
+  const login = generateRegistrationNode(initAuthCreds() as any, { version: [2, 3000, 1], browser: ['Mac OS', 'Chrome', '1'], syncFullHistory: true, countryCode: 'US' } as any);
+  const asked = proto.DeviceProps.decode(login.devicePairingData!.deviceProps!);
+  check('a new link asks WhatsApp for its full history', asked.requireFullSync === true && asked.historySyncConfig?.fullSyncDaysLimit === 3650 && asked.historySyncConfig?.fullSyncSizeMbLimit === 2048, asked);
 }
 
 console.log(failed ? `\n${failed} FAILED` : '\nall passed');

@@ -24,6 +24,7 @@ import { downloadMedia } from './media.js';
 import { MAX_AUDIO_BYTES, transcribe } from './transcribe.js';
 import { Vault } from './vault.js';
 import { VERSION_REFUSED, useLiveVersion, waVersion } from './wa-version.js';
+import { CHUNK_MAX_MS, HistoryImport, askForFullHistory, isChunk } from './history.js';
 import { NO_BACKLOG_SIGNAL, RETRY_MS, failureHint, pullFailed, type PullFailure } from './pull-outcome.js';
 import type { AccountRecord } from './vault.js';
 import type { Env } from './index.js';
@@ -32,7 +33,10 @@ type Phase = 'idle' | 'connecting' | 'qr' | 'syncing';
 /** `running`: the pull is still going in the background; `added` is what arrived so far. */
 export interface SessionResult { reason: string; added: number; ms: number; failed: boolean; running?: boolean }
 
+/** How long a QR code or phone code waits to be used. */
 const PAIR_MAX_MS = 10 * 60_000;
+/** How long a session may run while history arrives, counted from its start. An alarm is cut off after 15 minutes. */
+const IMPORT_MAX_MS = 13 * 60_000;
 const PAIR_ABANDON_MS = 3 * 60_000;
 /** A pull keeps going in the background this long, held open by the alarm, so a big backlog lands in one go. */
 const PULL_MAX_MS = 3 * 60_000;
@@ -80,6 +84,8 @@ export interface Unlocked { dek: string; vault: Vault; auth: ReturnType<typeof s
 
 /** A number's label: short, one line, no markup. */
 const cleanLabel = (s: string) => String(s ?? '').replace(/[<>"'`\u0000-\u001f]/g, '').trim().slice(0, 40);
+
+askForFullHistory();
 
 export class WhatsAppStore extends DurableObject<Env> {
   protected unlocked: Unlocked | null = null;
@@ -636,7 +642,10 @@ export class WhatsAppStore extends DurableObject<Env> {
       let backlogAt = 0;
       let undecryptable = 0;
       let qrs = 0;
+      const history = new HistoryImport();
       const touch = () => { lastActivity = Date.now(); };
+      /** Baileys holds events back for up to 30 seconds, and drops them when the socket ends. This stores them now. */
+      const storeBuffered = () => { try { this.sock?.ev.flush(); } catch {} };
       /** Linking by phone code sometimes fails on WhatsApp's side with no reason given: log each step, numbers removed. */
       const trail = (step: string, extra: Record<string, unknown> = {}) => {
         if (opts.pairing) console.log(JSON.stringify({ pairing: { step, s: Math.round((Date.now() - started) / 1000), code: Boolean(this.pairingCode), ...extra } }));
@@ -657,6 +666,7 @@ export class WhatsAppStore extends DurableObject<Env> {
         if (done) return;
         done = true;
         clearInterval(timer);
+        storeBuffered();
         try { this.sock?.end(undefined); } catch {}
         this.sock = null;
         // stop the timers Baileys leaked, so the object can go idle and pick up new code
@@ -695,7 +705,16 @@ export class WhatsAppStore extends DurableObject<Env> {
             this.note(line);
             trail('log', { line: redact(line) });
           }),
-          syncFullHistory: true,
+          syncFullHistory: true, // how far back: see askForFullHistory
+          // Baileys' default leaves out the FULL chunks, which are all of the older history
+          shouldSyncHistoryMessage: (n) => {
+            if (isChunk(n)) {
+              storeBuffered(); // the chunk before this one, so only one at a time is in memory
+              history.announced(n.syncType);
+              touch();
+            }
+            return true;
+          },
           // no custom `browser`: WhatsApp lists this as "Google Chrome (Mac OS)", but a name of our own (tried
           // Dec 2026) made linking by phone code fail, and that is the only way to link from a phone alone
           markOnlineOnConnect: false, // stay invisible so the phone keeps notifying
@@ -727,6 +746,7 @@ export class WhatsAppStore extends DurableObject<Env> {
                   .catch((e) => this.note(`groups: ${e?.message}`));
               }
               if (u.connection === 'close') {
+                storeBuffered();
                 const code = (u.lastDisconnect?.error as any)?.output?.statusCode;
                 this.note(`close ${code}`);
                 trail('close', { status: code ?? null, why: redact(String((u.lastDisconnect?.error as any)?.message ?? '')).slice(0, 120), paired: this.auth.isPaired() });
@@ -758,8 +778,9 @@ export class WhatsAppStore extends DurableObject<Env> {
               this.store.upsertContacts(h.contacts ?? []);
               this.store.upsertChatNames(h.chats ?? []);
               this.sessionAdded += this.store.ingestMessages(h.messages ?? []);
-              if (typeof h.progress === 'number') this.historyProgress = h.progress;
-              this.note(`history chunk: ${h.messages?.length ?? 0} msgs, progress ${h.progress ?? '-'}`);
+              history.stored(h.syncType, h.progress);
+              this.historyProgress = history.percent;
+              this.note(`history chunk: type ${h.syncType ?? '-'}, ${h.messages?.length ?? 0} msgs, progress ${h.progress ?? '-'}`);
             }
             if (ev['messages.upsert']) {
               const msgs = ev['messages.upsert'].messages;
@@ -788,13 +809,15 @@ export class WhatsAppStore extends DurableObject<Env> {
 
       const timer = setInterval(() => {
         const now = Date.now();
-        if (now - started > opts.maxMs) return void finish('max_time');
         const paired = this.auth.isPaired();
+        const maxMs = (opts.pairing && paired) || history.older ? Math.max(IMPORT_MAX_MS, opts.maxMs) : opts.maxMs;
+        // a chunk being downloaded gets to finish: WhatsApp won't send it twice
+        if (now - started > maxMs + (history.busy(now) ? CHUNK_MAX_MS : 0)) return void finish('max_time');
         if (opts.pairing && !paired && now - this.lastPoll > PAIR_ABANDON_MS) return void finish('abandoned');
         if (!paired) return; // waiting on a scan
-        if (this.holds) return;
-        // a first link waits for WhatsApp's own "100%"; a plain pull just waits for quiet
-        const historyDone = !opts.pairing || this.historyProgress === 100;
+        if (this.holds || history.busy(now)) return;
+        // a first link waits for WhatsApp's own "100%", then for older history; a plain pull just waits for quiet
+        const historyDone = !opts.pairing || history.complete(now);
         if (backlogDelivered && historyDone && now - lastActivity > opts.idleMs) return void finish('idle');
         // connected, but WhatsApp never says the backlog is sent and nothing arrives: the link has stopped receiving
         if (!opts.pairing && openedAt && !backlogDelivered && now - openedAt > NO_SIGNAL_MS && now - lastActivity > NO_SIGNAL_QUIET_MS) return void finish(NO_BACKLOG_SIGNAL);
