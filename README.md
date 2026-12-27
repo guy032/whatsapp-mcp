@@ -142,6 +142,8 @@ The first version stored messages in plain text. The first sign-in after you dep
 
 **You get what WhatsApp sends.** The first link imports whatever history WhatsApp decides to hand a new device. It may not be everything. It only does this once per link. To import again, relink (your stored messages are kept, and a re-import fills in anything missing).
 
+**Older chats can be loaded from the phone.** For messages from before WhatsApp's history starts, use WhatsApp's own export: open the chat, tap its name, Export Chat, Without Media. Then sign in, choose "Load a chat" on the number's card and pick the file. The browser unzips it and sends only the text. The server works out the dates, asks which chat it is and which name is yours, and adds what isn't here yet, so loading a file twice adds nothing twice. "Take them out" removes what was loaded into a chat and nothing else. An export has no photos or voice notes in it (they show as `[image]` or `[audio]`), no reactions, and stops at about 40,000 messages. If you plan to relink too, relink first: a history import can't tell that a loaded message is the same one.
+
 **Some chats show up as phone numbers.** WhatsApp doesn't give a linked device every contact name, and most of these are one-off messages from people you never saved. For the ones that matter, your agent can fix it: it lists the unnamed chats, looks the numbers up in your contacts with whatever contacts tool it already has (a Google Contacts or Gmail connector, for example), and saves the names. The server never connects to a contacts service itself. See "Naming chats" below.
 
 **Media is fetched when asked for.** Photos, voice notes and documents appear as labels like `[image]` or `[voice note 12s]`, with the caption if there was one and a media id. `get_media` fetches the file from WhatsApp and hands it to the agent; nothing is stored but what it takes to fetch it again. WhatsApp keeps files for a few weeks, and after that the phone is asked to upload the file again, which works while it's online and still has it. Messages stored before this was added have no download details until you relink.
@@ -231,6 +233,7 @@ Don't log a key, put one in a URL, or store one anywhere that outlives a session
 | `src/phone.ts` | Phone numbers in any format to WhatsApp jids. |
 | `src/whatsapp-do.ts` | The Durable Object. Holds the account record, unlocks with a key, runs Baileys sessions, exposes RPC methods for the Worker. |
 | `src/store.ts` | Schema, ingesting Baileys events into SQLite, every query, search, and the migration from the plaintext version. |
+| `src/chat-export.ts` | Reads the text file of WhatsApp's own "Export chat", from an iPhone or Android. |
 | `src/search-index.ts` | The keyed Bloom filters that let search skip blocks it can't match. |
 | `src/auth-state.ts` | Baileys auth state backed by the DO's SQLite and sealed (replaces `useMultiFileAuthState`). |
 | `src/mcp.ts` | The MCP tools, and the hint that points agents at the naming tools. |
@@ -295,6 +298,8 @@ On Durable Objects, SQLite is billed by rows read and rows written, and a row wr
 
 Ingest is idempotent. Re-importing history inserts what's missing and fills in a missing sender or push name, and never duplicates. That is what makes relinking safe.
 
+A loaded export has no WhatsApp ids, so its messages get ids starting `export:`, and rowids below zero so `whats_new`, which goes by order of arrival, doesn't report them.
+
 Opening a database from the plaintext version, `unlock()` runs `migrateLegacy` once: it renames the old tables, creates the new ones, copies everything across sealed, and drops the old tables, all in one transaction.
 
 ## What to know before changing things
@@ -353,7 +358,7 @@ To test the pairing UI states without a phone, serve the page with a mocked `/pa
 
 ## Checking a change
 
-1. `npm run typecheck`, then `npm test`. The test runs the real store, vault and auth state against Node's built-in SQLite (Node 22.13 or later): the cryptography, names, search (checked against a brute-force scan of a few thousand messages arriving out of order), the running counts, the migration from the plaintext version, and a check that no message, name or number can be found in a dump of the database. It also checks that the check itself can fail, by running it on an unmigrated database.
+1. `npm run typecheck`, then `npm test`. The test runs the real store, vault and auth state against Node's built-in SQLite (Node 22.13 or later): the cryptography, names, search (checked against a brute-force scan of a few thousand messages arriving out of order), the running counts, the migration from the plaintext version, reading and filing exported chats, and a check that no message, name or number can be found in a dump of the database. It also checks that the check itself can fail, by running it on an unmigrated database.
 2. Anything that touches SQL types needs a run inside the real runtime too, because Node's SQLite isn't the Durable Object's (BLOB binding, cursors, DDL inside a transaction). A throwaway Durable Object that imports `store.ts` and runs under `wrangler dev` is enough.
 3. Deploy, sign in, link a phone, and call `link_status`, then `list_chats`, then `get_messages` on a Hebrew or emoji-heavy chat, then `search_messages` with two or three queries at once. Then `unnamed_chats`, and `set_contact_names` on one number, and confirm the chat shows the name.
 4. If you touched ingest, relink and confirm the stored message count doesn't grow (re-import is idempotent) and that group messages show real sender names.

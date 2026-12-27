@@ -12,6 +12,8 @@ import type { proto } from '@whiskeysockets/baileys';
 import type { WriteTally } from './write-tally.js';
 import type { Vault } from './vault.js';
 import { SearchIndex, fold, forms, needsOf, queryWord, words } from './search-index.js';
+import { likeness, type ChatExport } from './chat-export.js';
+import { toJid } from './phone.js';
 
 // What each kind of blob is bound to, so one can't be swapped for another.
 const MSG = 'm', CHAT = 'c', CONTACT = 'k', NAME = 'n', ALIAS = 'l';
@@ -339,6 +341,9 @@ export function matches(text: string, terms: Term[]): boolean {
   const have = flat.match(/[\p{L}\p{N}]+/gu) ?? [];
   return terms.every((t) => hasTerm(have, t));
 }
+
+/** Messages loaded from an exported chat have ids of our own, since the file doesn't give WhatsApp's. */
+const EXPORTED = 'export:', EXPORTED_END = 'export;'; // ';' follows ':', so this pair is a range on the primary key
 
 const transcriptSuffix = (t: string) => ` transcript: ${t}`;
 
@@ -731,6 +736,149 @@ export class Store {
   /** A sender stored under a lid, so a later lid-to-number mapping knows there is something to rewrite. */
   private noteLid(jid: string | null | undefined, pid: string | null) {
     if (pid && jid?.endsWith('@lid')) this.sql.exec(`INSERT OR IGNORE INTO lid_senders (sender) VALUES (?)`, pid);
+  }
+
+  // ----- chats exported from the phone (see chat-export.ts) -----
+
+  /**
+   * Chats an export could belong to: those that have messages, those WhatsApp only named, and contacts. A full number
+   * ("+972 52...") that isn't stored yet is offered too, since an old chat may have nothing here so far.
+   */
+  exportTargets(query: string, limit: number): { jid: string; name: string; is_group: number; messages: number; loaded: number }[] {
+    const s = this.snapshot(), stats = this.chatStats(), q = fold(query).trim();
+    const digits = /^[+\d\s()-]+$/.test(query) ? query.replace(/\D/g, '') : '';
+    const out = new Map<string, { jid: string; name: string; is_group: number; messages: number; last: number }>();
+    for (const rec of [...s.chats.values(), ...s.contacts.values()]) {
+      const jid = this.norm(rec.jid);
+      if (!jid || !/@(s\.whatsapp\.net|g\.us|lid)$/.test(jid)) continue;
+      const cid = this.pj(jid), st = stats.get(cid), { name, numberOnly } = this.nameOf(jid, s);
+      if (out.has(cid) || (numberOnly && !st)) continue;
+      if (!(fold(name).includes(q) || (digits.length >= 4 && jid.includes(digits)))) continue;
+      out.set(cid, { jid, name, is_group: jid.endsWith('@g.us') ? 1 : 0, messages: st?.n ?? 0, last: st?.last ?? 0 });
+    }
+    const typed = query.trim().startsWith('+') ? toJid(query) : null;
+    if (typed && !out.has(this.pj(typed))) out.set(this.pj(typed), { jid: typed, name: this.nameOf(typed, s).name, is_group: 0, messages: 0, last: 0 });
+    const exact = (n: string) => (fold(n).trim() === q ? 0 : 1);
+    return [...out.values()].sort((a, b) => exact(a.name) - exact(b.name) || b.last - a.last).slice(0, limit)
+      .map(({ jid, name, is_group, messages }) => ({ jid, name, is_group, messages, loaded: messages ? this.countExport(this.pj(jid)) : 0 }));
+  }
+  /** How many of a chat's messages came from exported files. */
+  private countExport(cid: string): number {
+    return this.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM messages WHERE chat = ? AND id >= ? AND id < ?`, cid, EXPORTED, EXPORTED_END).toArray()[0].n;
+  }
+
+  /**
+   * File an exported chat under `chat`. `me` is the name the file gives this account's owner ('' if they wrote nothing).
+   *
+   * What is already stored stays as it is, and is not added again: WhatsApp's own copy has the media details and the
+   * real sender. A message counts as the same one if the same side sent the same thing within a minute and a half (a
+   * phone's own clock can be a little off), or something else at the very same time (it was edited, or mentions someone,
+   * which the file spells differently). So loading a file twice, or two files that overlap, adds nothing twice.
+   */
+  loadExport(x: ChatExport, opts: { chat: string; me: string }): { added: number; known: number; first: number | null; last: number | null } {
+    const chat = this.norm(opts.chat);
+    if (!chat || !/@(s\.whatsapp\.net|g\.us|lid)$/.test(chat)) throw new Error('Choose which chat this is.');
+    const group = chat.endsWith('@g.us'), cid = this.pj(chat), snap = this.snapshot();
+    const others = x.people.filter((p) => p.name !== opts.me);
+    if (opts.me && others.length === x.people.length) throw new Error('Choose which name is yours.');
+    if (!group && others.length > 1) throw new Error(`${x.people.length} people wrote in this file, so it is from a group, not from a chat with one person.`);
+
+    // a line under nobody's name, or under a group's own, is WhatsApp's ("You created this group")
+    const wrote = new Set(x.people.map((p) => p.name));
+    const rows = x.messages.filter((m) => m.sender && wrote.has(m.sender)).map((m) => ({ ...m, mine: m.sender === opts.me ? 1 : 0, like: likeness(m.type, m.body) }));
+    if (!rows.length) return { added: 0, known: 0, first: null, last: null };
+
+    // ---- which of them are here already
+    const NEAR = 90;
+    const from = rows.reduce((t, r) => Math.min(t, r.ts), Infinity) - NEAR, to = rows.reduce((t, r) => Math.max(t, r.ts), 0) + NEAR + 60;
+    type Had = { id: string; ts: number; mine: number; like: string; used?: boolean };
+    const had: Had[] = [];
+    for (const r of this.sql.exec<{ id: string; ts: number; from_me: number; type: string; data: ArrayBuffer }>(
+      `SELECT id, ts, from_me, type, data FROM messages WHERE chat = ? AND ts >= ? AND ts <= ? AND type != 'reaction' ORDER BY ts`, cid, from, to,
+    )) had.push({ id: r.id, ts: r.ts, mine: r.from_me, like: likeness(r.type, this.vault.open<MsgBlob>(r.data, MSG).b) });
+    const at = new Map<number, Had[]>(); // by minute
+    for (const h of had) { const k = Math.floor(h.ts / 60); at.set(k, [...(at.get(k) ?? []), h]); }
+    const around = (ts: number, reach: number) => {
+      const out: Had[] = [];
+      for (let k = Math.floor((ts - reach) / 60); k <= Math.floor((ts + reach) / 60); k++) for (const h of at.get(k) ?? []) if (!h.used) out.push(h);
+      return out;
+    };
+    const take = (fits: Had[], ts: number) => {
+      if (!fits.length) return false;
+      fits.reduce((a, b) => (Math.abs(b.ts - ts) < Math.abs(a.ts - ts) ? b : a)).used = true;
+      return true;
+    };
+    const sameTime = (h: Had, ts: number) => (x.seconds ? Math.abs(h.ts - ts) <= 2 : Math.floor(h.ts / 60) === Math.floor(ts / 60));
+    let left = rows;
+    if (had.length) {
+      // the same words at the same time, but from the other side: then the wrong name was picked as the owner's
+      let agree = 0, differ = 0;
+      for (const r of rows) for (const h of around(r.ts, 2)) if (h.like === r.like && sameTime(h, r.ts)) h.mine === r.mine ? agree++ : differ++;
+      if (differ > agree) throw new Error(`Going by the messages already here, ${opts.me ? `${opts.me} isn't you` : 'one of these names is yours'}. If you loaded this chat with the wrong name before, take that out first.`);
+      left = rows.filter((r) => !take(around(r.ts, NEAR).filter((h) => h.like === r.like && h.mine === r.mine), r.ts));
+      left = left.filter((r) => !take(around(r.ts, 2).filter((h) => h.mine === r.mine && sameTime(h, r.ts)), r.ts));
+    }
+
+    // ---- who is who: a name in this phone's contacts, where only one person here has it, or a number
+    const named = new Map<string, string | null>(); // folded name -> pseudonymous id, null if two people share it
+    const jids = new Map<string, string>();
+    for (const rec of [...snap.contacts.values(), ...snap.chats.values()]) if (!rec.jid.endsWith('@g.us')) jids.set(this.pj(rec.jid), rec.jid);
+    const learn = (name: string | null | undefined, id: string) => { if (!name) return; const k = fold(name).trim(); named.set(k, named.has(k) && named.get(k) !== id ? null : id); };
+    for (const [id, c] of snap.contacts) learn(real(c.name), id);
+    for (const [id, name] of snap.customs) learn(name, id);
+    const whoIs = new Map<string, { sender: string | null; jid?: string }>();
+    for (const p of others) {
+      const number = p.name.startsWith('+') ? this.norm(toJid(p.name)) : null;
+      const id = number ? this.pj(number) : named.get(fold(p.name).trim()) ?? null;
+      whoIs.set(p.name, group ? { sender: id, jid: number ?? (id ? jids.get(id) : undefined) } : { sender: cid, jid: chat });
+    }
+
+    // ---- write, a batch at a time: a stop halfway leaves whole batches, and loading the file again adds the rest
+    const taken = new Set(this.sql.exec<{ id: string }>(`SELECT id FROM messages WHERE chat = ? AND id >= ? AND id < ?`, cid, EXPORTED, EXPORTED_END).toArray().map((r) => r.id));
+    let added = 0, first: number | null = null, last: number | null = null;
+    // Counting down from below everything else, so whatsNew, which goes by the order of arrival, doesn't take them for news.
+    let rowid = Math.min(0, this.sql.exec<{ n: number | null }>(`SELECT MIN(rowid) AS n FROM messages`).toArray()[0]?.n ?? 0);
+    const BATCH = 500;
+    for (let i = 0; i < left.length; i += BATCH) this.tx(() => {
+      if (i === 0 && !this.getChat(chat)) this.putChat({ jid: chat, group: group ? 1 : 0 });
+      for (const r of left.slice(i, i + BATCH)) {
+        if (this.below(r.ts)) continue;
+        let n = 0, id: string;
+        do id = `${EXPORTED}${r.ts}.${n++}`; while (taken.has(id));
+        taken.add(id);
+        const who = r.mine ? { sender: 'me' } : whoIs.get(r.sender!)!;
+        const blob: MsgBlob = { b: r.body };
+        if (!r.mine) blob.p = r.sender!.replace(/^~/, '');
+        if (!r.mine && 'jid' in who && who.jid) blob.s = who.jid;
+        this.sql.exec(
+          `INSERT INTO messages (rowid, id, chat, ts, from_me, sender, type, data) VALUES (?,?,?,?,?,?,?,?)`,
+          --rowid, id, cid, r.ts, r.mine, who.sender, r.type, this.vault.seal(blob, MSG),
+        );
+        this.noteLid(blob.s, who.sender);
+        this.index.add(cid, r.ts, r.body);
+        added++;
+        first = Math.min(first ?? r.ts, r.ts); last = Math.max(last ?? r.ts, r.ts);
+      }
+      this.index.flush();
+    });
+    this.dirty();
+    // a chat that is still only a number gets the name the phone has for it
+    const name = group ? null : real(others[0]?.name);
+    if (name && !name.startsWith('~') && this.nameOf(chat, this.snapshot()).numberOnly) this.setCustomNames([{ jid: chat, name }]);
+    return { added, known: rows.length - left.length, first, last };
+  }
+
+  /** Take out what loadExport put in a chat, for when it was the wrong chat or the wrong name. Nothing else is touched. */
+  dropExport(chatRef: string): number {
+    const chat = this.norm(chatRef);
+    if (!chat) return 0;
+    const cid = this.pj(chat), n = this.countExport(cid);
+    if (n) this.tx(() => {
+      this.sql.exec(`DELETE FROM messages WHERE chat = ? AND id >= ? AND id < ?`, cid, EXPORTED, EXPORTED_END);
+      this.index.rebuildChat(cid);
+    });
+    this.dirty();
+    return n;
   }
 
   // ----- queries -----

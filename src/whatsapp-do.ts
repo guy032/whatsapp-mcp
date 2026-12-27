@@ -18,6 +18,7 @@ import { makeWASocket, DisconnectReason, proto } from '@whiskeysockets/baileys';
 import type { WASocket } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode-generator';
 import { sqliteAuthState } from './auth-state.js';
+import { parseExport, titleOf } from './chat-export.js';
 import { Store, hasSchema, initSchema, isLeftover, isLegacy, migrateLegacy } from './store.js';
 import type { MediaKind, MediaRef } from './store.js';
 import { downloadMedia } from './media.js';
@@ -382,6 +383,29 @@ export class WhatsAppStore extends DurableObject<Env> {
     const id = this.auth.isPaired() ? this.auth.state.creds.me?.id : undefined;
     return id ? '+' + id.split(/[:@]/)[0] : null;
   }
+
+  // ---------- chats exported from the phone ----------
+
+  /** What an exported file holds, before anything is stored: who wrote in it, from when to when, and which chat it looks like. */
+  lookAtExport(text: string, file: string) {
+    const x = parseExport(text, this.timezone()), title = titleOf(file);
+    const ts = x.messages.map((m) => m.ts);
+    // in a chat with one person, the file is named after them, so the other name is the owner's
+    const rest = x.people.filter((p) => p.name !== title);
+    return {
+      title, people: x.people, messages: x.people.reduce((n, p) => n + p.messages, 0),
+      first: ts.reduce((a, b) => Math.min(a, b), Infinity), last: ts.reduce((a, b) => Math.max(a, b), 0),
+      me: x.people.length === 2 && rest.length === 1 ? rest[0].name : null,
+      chats: title ? this.store.exportTargets(title, 6) : [],
+    };
+  }
+  exportTargets(query: string) { return this.store.exportTargets(query, 8); }
+  loadExport(text: string, chat: string, me: string) {
+    const r = this.store.loadExport(parseExport(text, this.timezone()), { chat, me });
+    this.note(`loaded an exported chat: ${r.added} new, ${r.known} already here`);
+    return r;
+  }
+  dropExport(chat: string) { return this.store.dropExport(chat); }
 
   /** One number's card on the person's page: linked or not, which phone, how much is stored, and any import underway. */
   cardInfo() {

@@ -51,6 +51,9 @@ export interface Env extends AuthEnv, NotifyEnv {
 /** What an agent's token carries: who, and the key that opens their data. Encrypted by the OAuth library under the token. */
 export interface McpProps { userId: string; dek: string }
 
+/** The largest exported chat taken: WhatsApp stops an export at about 40,000 messages, a few MB of text. */
+const MAX_EXPORT_BYTES = 28_000_000;
+
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { 'cache-control': 'no-store' } });
 const unb64 = (s: string) => JSON.parse(atob(s));
 const cookieValue = (r: Request, name: string) => r.headers.get('cookie')?.split(/;\s*/).find((c) => c.startsWith(`${name}=`))?.slice(name.length + 1);
@@ -190,6 +193,21 @@ const ownerHandler = {
       if (slot !== 1 && !(await main.numbers().catch(() => [])).some((n) => n.slot === slot)) return json({ error: 'no such number' }, 404);
       const wa = await unlockedNumber(env, who, slot);
       if (path === '/pair/status') return json(await wa.pairStatus());
+
+      // loading a chat exported from the phone: look at the file, pick the chat, load it, or take it out again
+      if (path === '/pair/export/chats' && request.method === 'GET') return json({ chats: await wa.exportTargets((url.searchParams.get('q') ?? '').slice(0, 100)) });
+      if (path.startsWith('/pair/export/') && request.method === 'POST') {
+        if (Number(request.headers.get('content-length') ?? 0) > MAX_EXPORT_BYTES) return json({ error: 'This file is too big. Export the chat without media and try again.' }, 413);
+        const b = (await request.json().catch(() => ({}))) as { text?: unknown; file?: unknown; chat?: unknown; me?: unknown };
+        const str = (v: unknown) => (typeof v === 'string' ? v : '');
+        try {
+          if (path === '/pair/export/look') return json(await wa.lookAtExport(str(b.text), str(b.file)));
+          if (path === '/pair/export/load') return json(await wa.loadExport(str(b.text), str(b.chat), str(b.me)));
+          if (path === '/pair/export/remove') return json({ removed: await wa.dropExport(str(b.chat)) });
+        } catch (e: any) {
+          return json({ error: String(e?.message ?? 'That didn\u2019t work.') }, 400); // these messages are written for the person
+        }
+      }
       if (path === '/pair/start' && request.method === 'POST') {
         if (!(await wa.isPaired())) await wa.startPairing();
         return json({ ok: true });

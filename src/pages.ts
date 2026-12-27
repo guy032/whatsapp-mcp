@@ -101,6 +101,14 @@ const pairCss = `
 .add:hover { border-color: var(--action); }
 .addform { margin-top: 14px; padding: 14px 16px; border: 1.5px dashed var(--action); border-radius: 16px; }
 .addform .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.loadchat { border-top: 1px solid var(--rule); background: var(--soft); padding: 16px; }
+.loadchat p { margin: 0 0 12px; } .loadchat p:empty { display: none; } .loadchat .q { font-weight: 600; margin: 4px 0 8px; }
+.loadchat input[type=file], .loadchat input[type=search], .loadchat select { width: 100%; max-width: none; margin: 0 0 14px; font: inherit; }
+.loadchat select { padding: 11px 12px; border: 1.5px solid var(--rule); border-radius: 10px; background: var(--theirs); color: var(--ink); }
+.loadchat .row { display: flex; gap: 16px; align-items: center; margin: 4px 0 12px; } .loadchat .err { margin: 12px 0 0; }
+.picks { display: grid; gap: 6px; margin: 0 0 10px; }
+.pick { display: flex; gap: 10px; align-items: center; margin: 0; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--theirs); font-weight: 500; min-height: 44px; }
+.pick input { width: auto; flex: none; margin: 0; } .pick span { overflow-wrap: anywhere; } .pick .muted { margin-left: auto; font-weight: 400; text-align: right; }
 .addform .err:empty { display: none; } .addform .err { margin: 10px 0 0; }
 .hint { margin: 14px 0 0; }
 .rows { background: var(--card); border: 1px solid var(--rule); border-radius: 14px; margin: 10px 0 14px; }
@@ -449,6 +457,7 @@ function card(n) {
     notes(n, body);
     if (n.full) body.appendChild(h('p', { cls: 'muted', text: n.fullReason || 'This number has stopped adding new messages.' }));
     act('Rename', rename);
+    act('Load a chat', function () { actions.replaceWith(loadChat(n)); });
     act('Unlink', function () { confirmIn('Unlink this phone? Its messages stay here.', 'Unlink', function () { return post('/pair/relink' + (n.slot > 1 ? '?n=' + n.slot : '')); }); }, 'danger');
   } else {
     notes(n, body);
@@ -464,6 +473,146 @@ function card(n) {
   var art = h('article', { cls: 'card', 'aria-label': n.label }, [body]);
   if (actions.childNodes.length) art.appendChild(actions);
   return art;
+}
+
+// ---------- loading a chat exported from the phone ----------
+// The zip is opened here in the browser and only the chat's text is sent, so photos in it never leave the device.
+
+function zipText(buf) {
+  var v = new DataView(buf), end = buf.byteLength - 22, best = null;
+  while (end >= 0 && v.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) throw new Error('This zip can\\u2019t be opened. Export the chat again.');
+  for (var i = 0, p = v.getUint32(end + 16, true), n = v.getUint16(end + 10, true); i < n; i++) {
+    if (v.getUint32(p, true) !== 0x02014b50) break;
+    var len = v.getUint16(p + 28, true), name = new TextDecoder().decode(new Uint8Array(buf, p + 46, len));
+    var e = { how: v.getUint16(p + 10, true), packed: v.getUint32(p + 20, true), size: v.getUint32(p + 24, true), at: v.getUint32(p + 42, true) };
+    if (/(^|\\/)_chat\\.txt$/i.test(name)) { best = e; break; }
+    if (/^[^\\/]*\\.txt$/i.test(name) && (!best || e.size > best.size)) best = e; // Android names it after the chat
+    p += 46 + len + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+  }
+  if (!best) throw new Error('There is no chat in this zip.');
+  if (best.size > MAX_FILE) throw new Error('This chat is too big to load.');
+  var from = best.at + 30 + v.getUint16(best.at + 26, true) + v.getUint16(best.at + 28, true);
+  var part = new Blob([new Uint8Array(buf, from, best.packed)]);
+  if (best.how === 0) return part.text();
+  if (typeof DecompressionStream === 'undefined') throw new Error('This browser can\\u2019t open a zip. Update it, or unzip the file and choose the .txt inside.');
+  return new Response(part.stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+}
+var MAX_FILE = 25000000;
+function chatText(file) {
+  return new Response(file.slice(0, 4)).arrayBuffer().then(function (b) {
+    if (b.byteLength === 4 && new DataView(b).getUint32(0, true) === 0x04034b50) return new Response(file).arrayBuffer().then(zipText);
+    if (file.size > MAX_FILE) throw new Error('This file is too big to load.');
+    return file.text();
+  });
+}
+function answer(r) {
+  return r.json().catch(function () { return {}; }).then(function (j) {
+    if (r.status === 401) throw new Error('Your session has expired. Reload this page and sign in again.');
+    if (!r.ok) throw new Error(j.error || 'That didn\\u2019t work. Try again.');
+    return j;
+  });
+}
+function onDay(sec) { return new Date(sec * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); }
+
+function loadChat(n) {
+  hold();
+  var q = n.slot > 1 ? '?n=' + n.slot : '';
+  var box = h('div', { cls: 'loadchat' }), err = h('p', { cls: 'err', role: 'alert' });
+  function ask(path, body) { return post('/pair/export/' + path + q, body).then(answer); }
+  function show(kids) { box.textContent = ''; kids.concat([err]).forEach(function (k) { if (k) box.appendChild(k); }); err.textContent = ''; }
+  function failed(b, label) { return function (e) { if (b) { b.disabled = false; b.textContent = label; } err.textContent = e.message; }; }
+  var leave = function (t) { return h('button', { type: 'button', cls: 'text', text: t, on: release }); };
+
+  function pick() {
+    var file = h('input', { type: 'file', id: 'chatfile', accept: '.zip,.txt,application/zip,text/plain' });
+    var busyLine = h('p', { cls: 'muted' });
+    file.onchange = function () {
+      var f = file.files[0]; if (!f) return;
+      err.textContent = ''; busyLine.textContent = 'Reading the file...';
+      chatText(f).then(function (text) {
+        return ask('look', { text: text, file: f.name }).then(function (x) { choose(x, text); });
+      }).catch(function (e) { busyLine.textContent = ''; file.value = ''; err.textContent = e.message; });
+    };
+    show([
+      h('label', { 'for': 'chatfile', text: 'The chat you exported' }), file, busyLine,
+      h('p', { cls: 'muted', text: 'On the phone: open the chat, tap its name, then Export Chat, then Without Media. On Android it is in the menu, under More.' }),
+      leave('Cancel'),
+    ]);
+  }
+
+  // the way back from a wrong pick, right after loading or any time later
+  function takeOut(chat, count, label) {
+    var b = h('button', { type: 'button', cls: 'text', text: label });
+    b.onclick = function () {
+      show([h('p', { text: 'Take the ' + fmt(count) + ' messages loaded from exported files out of ' + chat.name + '? The ones WhatsApp sent itself stay.' })]);
+      var yes = h('button', { type: 'button', cls: 'primary', text: 'Take them out' });
+      yes.onclick = function () {
+        yes.disabled = true; yes.textContent = 'Working...';
+        ask('remove', { chat: chat.jid }).then(function (x) {
+          show([h('p', { text: fmt(x.removed) + ' messages taken out of ' + chat.name + '.' }), h('div', { cls: 'row' }, [h('button', { type: 'button', cls: 'primary', text: 'Load a chat', on: pick }), leave('Done')])]);
+        }).catch(failed(yes, 'Take them out'));
+      };
+      box.insertBefore(h('div', { cls: 'row' }, [yes, leave('Cancel')]), err);
+    };
+    return b;
+  }
+
+  function choose(x, text) {
+    var chat = null, group = 'chat' + n.slot;
+    var list = h('div', { cls: 'picks', role: 'radiogroup', 'aria-label': 'Which chat is this?' });
+    var earlier = h('div', {});
+    function fill(chats, only) {
+      list.textContent = ''; earlier.textContent = ''; chat = null;
+      chats.forEach(function (c) {
+        var r = h('input', { type: 'radio', name: group });
+        function mine() { chat = c; earlier.textContent = ''; if (c.loaded) earlier.appendChild(takeOut(c, c.loaded, 'Take out the ' + fmt(c.loaded) + ' loaded before')); }
+        r.onchange = mine;
+        if (only && c === only) { r.checked = true; mine(); }
+        list.appendChild(h('label', { cls: 'pick' }, [r, h('span', { text: c.name }), h('span', { cls: 'muted', text: (c.is_group ? 'Group, ' : '') + (c.messages ? fmt(c.messages) + ' messages' : 'no messages yet') })]));
+      });
+      if (!chats.length) list.appendChild(h('p', { cls: 'muted', text: 'Nothing found. Search by name, or type the full number with its + and country code.' }));
+    }
+    // chosen for you only when one chat, and no other, has exactly the name on the file
+    var same = x.chats.filter(function (c) { return c.name === x.title; });
+    fill(x.chats, same.length === 1 ? same[0] : null);
+    var search = h('input', { type: 'search', 'aria-label': 'Search your chats', placeholder: 'Search by name or number' }), wait = null, asked = 0;
+    search.oninput = function () {
+      clearTimeout(wait);
+      wait = setTimeout(function () {
+        var mine = ++asked, words = search.value.trim();
+        if (!words) return fill(x.chats, null);
+        get('/pair/export/chats?q=' + encodeURIComponent(words) + (n.slot > 1 ? '&n=' + n.slot : '')).then(function (r) { if (mine === asked) fill(r.chats || [], null); }).catch(function (e) { err.textContent = e.message; });
+      }, 250);
+    };
+    var me = h('select', { id: 'whoami' }, [h('option', { value: '', text: 'Choose' })].concat(x.people.map(function (p, i) { return h('option', { value: String(i + 1), text: p.name + ' (' + fmt(p.messages) + ')' }); }), [h('option', { value: '0', text: 'None, I wrote nothing here' })]));
+    x.people.forEach(function (p, i) { if (p.name === x.me) me.value = String(i + 1); });
+    var go = h('button', { type: 'button', cls: 'primary', text: 'Load it' });
+    go.onclick = function () {
+      if (!chat) { err.textContent = 'Choose which chat this is.'; return; }
+      if (!me.value) { err.textContent = 'Choose which name is yours.'; return; }
+      var i = Number(me.value); go.disabled = true; go.textContent = 'Loading...'; err.textContent = '';
+      ask('load', { text: text, chat: chat.jid, me: i ? x.people[i - 1].name : '' }).then(function (r) { done(r, chat); }).catch(failed(go, 'Load it'));
+    };
+    show([
+      h('p', { text: fmt(x.messages) + ' messages, ' + onDay(x.first) + ' to ' + onDay(x.last) + '.' }),
+      h('div', { cls: 'q', text: 'Which chat is this?' }), list, search,
+      h('label', { 'for': 'whoami', cls: 'q', text: 'Which name is yours?' }), me,
+      h('div', { cls: 'row' }, [go, leave('Cancel')]), earlier,
+    ]);
+  }
+
+  function done(r, chat) {
+    var all = (chat.loaded || 0) + r.added;
+    show([
+      h('p', { text: r.added ? fmt(r.added) + ' messages added to ' + chat.name + ', ' + onDay(r.first) + ' to ' + onDay(r.last) + '.' : 'Nothing new. Everything in this file is already here.' }),
+      r.added && r.known ? h('p', { cls: 'muted', text: fmt(r.known) + ' more were already here.' }) : null,
+      h('div', { cls: 'row' }, [h('button', { type: 'button', cls: 'primary', text: 'Load another', on: pick }), leave('Done')]),
+      r.added ? takeOut(chat, all, 'Wrong chat or name? Take them out') : null,
+    ]);
+  }
+  pick();
+  return box;
 }
 
 function addButton() {

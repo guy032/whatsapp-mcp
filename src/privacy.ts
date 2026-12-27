@@ -18,7 +18,7 @@ const encryption = `<p><strong>Encryption.</strong> Messages, chat and contact n
 function ownPolicy(operator?: string, contact?: string) {
   return `
 <h1>Privacy policy</h1>
-<p class="muted">Last updated November 9, 2026</p>
+<p class="muted">Last updated December 27, 2026</p>
 
 <p>Short version: this server reads one person's WhatsApp messages and shows them only to that person's own AI agent. Nothing is sold, shared or used for advertising.</p>
 
@@ -27,6 +27,7 @@ function ownPolicy(operator?: string, contact?: string) {
 
 <h2>What it reads</h2>
 <p><strong>WhatsApp messages.</strong> The owner links their phone to the server as a linked device, the way WhatsApp Web works. The server then receives the owner's messages and chat names.</p>
+<p><strong>Exported chats.</strong> The owner can also load a chat they exported from their phone. The server stores its messages and the names in it like any others, not the file itself.</p>
 <p><strong>Names.</strong> The owner's AI agent can save a name for a phone number, for example after finding it in the owner's contacts. The server stores the name and number the agent gives it, next to the messages. It never connects to a contacts service itself.</p>
 
 <h2>What it keeps</h2>
