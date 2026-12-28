@@ -269,7 +269,8 @@ const oauth = new OAuthProvider({
   tokenEndpoint: '/token',
   clientRegistrationEndpoint: '/register',
   scopesSupported: ['whatsapp', 'offline_access'],
-  refreshTokenTTL: 10 * 365 * 24 * 60 * 60,
+  // An agent's access ends this long after it was approved, however much it is used. Then it asks to sign in again.
+  refreshTokenTTL: 30 * 24 * 60 * 60,
 });
 
 export default {
