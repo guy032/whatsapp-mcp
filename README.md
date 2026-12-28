@@ -102,6 +102,8 @@ Wrangler prints your URL, something like `https://whatsapp-mcp.your-name.workers
 
    Then type `/mcp`. Steps for ChatGPT, Claude, Codex, Grok, Cursor and others are on your copy's `/connect` page (and as plain text at `/connect.txt`).
 
+   This copy only approves Claude. To let another assistant in, add its address to `CLAUDE` in `src/index.ts` and deploy first.
+
    The front page also has Claude, ChatGPT and Grok buttons. Each copies a message ("Set up WhatsApp for me via your-url. Read your-url/llms.txt and walk me through it.") and opens the assistant, so you paste it there. `/llms.txt` is a plain-text page written for the assistant: where the MCP endpoint is, the steps the person has to do themselves, and what to tell them honestly. It points the assistant to `/connect.txt` for the steps in each app. Those come from `src/connect.ts`, and each one says when it was last checked against the app's docs.
 
 The first sign-in with `OWNER_PASSWORD` creates your account. After that your account's own password is what counts, so changing the secret later does nothing. If you want your own domain, see the comments at the bottom of `wrangler.jsonc`.
