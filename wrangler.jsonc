@@ -5,7 +5,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2025-09-01",
   "compatibility_flags": ["nodejs_compat"],
-  "observability": { "enabled": true },
+  "observability": { "enabled": true, "redact_query_string": true }, // sign-in codes in addresses stay out of the logs
 
   // Baileys needs three things workerd doesn't have. See "What to know before changing things" in the README.
   "alias": {
@@ -26,6 +26,9 @@
   // The OAuth provider's token store. Create it, then paste the id:
   //   npx wrangler kv namespace create OAUTH_KV
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "a0ac572a032c4f2e8c16c3a0292216d9" }],
+
+  // Caps /register, which needs no login, per address. Counters are shared by namespace_id across the account.
+  "ratelimits": [{ "name": "REGISTER_LIMIT", "namespace_id": "7301", "simple": { "limit": 10, "period": 60 } }],
 
   // First history import decodes a lot of protobuf; the default CPU budget is too small. Needs Workers Paid.
   "limits": { "cpu_ms": 300000 },

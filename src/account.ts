@@ -7,7 +7,13 @@ import { pairPage, messagePage } from './pages.js';
 import { accountStub, COOKIE_SECONDS, mintSession, numberStub, PAGE_SECONDS, sessionCookie, takePending, unlockedNumber, unlockedStub, type Identity } from './auth.js';
 import type { Env, McpProps } from './index.js';
 
-export const html = (body: string, status = 200) => new Response(body, { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+// The sign-in, approval and dashboard pages can't be shown inside another site's page, and their addresses, which can hold
+// a sign-in in progress, aren't told to other sites.
+const SAFE_HEADERS = {
+  'cache-control': 'no-store', 'referrer-policy': 'same-origin', 'x-content-type-options': 'nosniff',
+  'content-security-policy': "frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+};
+export const html = (body: string, status = 200) => new Response(body, { status, headers: { 'content-type': 'text/html; charset=utf-8', ...SAFE_HEADERS } });
 const b64 = (o: unknown) => btoa(JSON.stringify(o));
 
 /** Finish an MCP client's grant for someone signed in, and say where to send the browser. */
