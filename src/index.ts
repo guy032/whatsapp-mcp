@@ -13,7 +13,7 @@ import { WhatsAppStore } from './whatsapp-do.js';
 import { handleMcp } from './mcp.js';
 import { addNumber, removeNumber } from './numbers.js';
 import { ext, maxNumbers } from './extension.js';
-import { consentPage, loginPage, messagePage, pairPage } from './pages.js';
+import { ACCESS_DAYS, consentPage, loginPage, messagePage, pairPage } from './pages.js';
 import { completeOauth, dashboardExtra, eraseAccount, html, proceed } from './account.js';
 import { notify, type NotifyEnv } from './notify.js';
 import { CANARY_CRON, check, runCanary } from './canary.js';
@@ -270,7 +270,7 @@ const oauth = new OAuthProvider({
   clientRegistrationEndpoint: '/register',
   scopesSupported: ['whatsapp', 'offline_access'],
   // An agent's access ends this long after it was approved, however much it is used. Then it asks to sign in again.
-  refreshTokenTTL: 90 * 24 * 60 * 60,
+  refreshTokenTTL: ACCESS_DAYS * 24 * 60 * 60,
 });
 
 export default {
