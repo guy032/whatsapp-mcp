@@ -143,4 +143,12 @@ assert.ok(!('number' in own.tools.find((t: any) => t.name === 'list_chats').inpu
 assert.match(await call('link_status'), /^Linked\. [\s\S]*Stored: 9360 messages across 3 chats\. To link a different phone/);
 ok('without an extension: one number, no number tools, no plan talk');
 
+// ---------- the approval page says how long access lasts ----------
+const { ACCESS_DAYS, consentPage } = await import('../src/pages.ts');
+const consent = String(consentPage('Claude', 'https://beta.test/login'));
+assert.equal(ACCESS_DAYS, 90);
+assert.match(consent, /<h1>Give Claude read access for 90 days\?<\/h1>/);
+assert.match(consent, /After 90 days it has to ask you again/);
+ok('the approval page says access ends after 90 days');
+
 console.log('\nall passed');

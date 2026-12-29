@@ -102,6 +102,8 @@ Wrangler prints your URL, something like `https://whatsapp-mcp.your-name.workers
 
    Then type `/mcp`. Steps for ChatGPT, Claude, Codex, Grok, Cursor and others are on your copy's `/connect` page (and as plain text at `/connect.txt`).
 
+   This copy only approves Claude. To let another assistant in, add its address to `CLAUDE` in `src/index.ts` and deploy first.
+
    The front page also has Claude, ChatGPT and Grok buttons. Each copies a message ("Set up WhatsApp for me via your-url. Read your-url/llms.txt and walk me through it.") and opens the assistant, so you paste it there. `/llms.txt` is a plain-text page written for the assistant: where the MCP endpoint is, the steps the person has to do themselves, and what to tell them honestly. It points the assistant to `/connect.txt` for the steps in each app. Those come from `src/connect.ts`, and each one says when it was last checked against the app's docs.
 
 The first sign-in with `OWNER_PASSWORD` creates your account. After that your account's own password is what counts, so changing the secret later does nothing. If you want your own domain, see the comments at the bottom of `wrangler.jsonc`.
@@ -212,7 +214,7 @@ One Durable Object per person holds everything. Its SQLite is both the Baileys a
 
 1. **Signup or first sign-in.** `createAccount` makes a random 32-byte data key (DEK), stretches the password (or, for a login-service key, which is already random, not at all: `KEY_STRETCH`) with PBKDF2 into a key-encryption key and an auth key, wraps the DEK under the first and stores a hash of the second as a verifier. The account record (salt, rounds, verifier, wrapped DEK) goes in the person's Durable Object. It's useless without the password.
 2. **Sign-in.** `openAccount` checks the verifier and unwraps the DEK. Wrong passwords are throttled in the object (`noteLogin`): five in a row, then longer and longer waits. A missing account spends the same time as a wrong password.
-3. **Carrying it.** The DEK goes into the OAuth grant's `props`, which `workers-oauth-provider` encrypts under a key wrapped by each access and refresh token. The browser gets a session: a random token filed in KV with the DEK sealed under a key derived from the token, so KV alone can't open it. The dashboard uses a second 30 minute token minted from the cookie.
+3. **Carrying it.** The DEK goes into the OAuth grant's `props`, which `workers-oauth-provider` encrypts under a key wrapped by each access and refresh token. That grant ends 90 days after the sign-in, however much it is used. The browser gets a session: a random token filed in KV with the DEK sealed under a key derived from the token, so KV alone can't open it. The dashboard uses a second 30 minute token minted from the cookie.
 4. **Using it.** Every Worker to Durable Object call starts with `unlockedStub()`, which calls `unlock(dek)`. The object builds a `Vault`, checks it against a sealed canary in `meta` so a wrong key is refused, and keeps the key in memory only. It's gone when the object is evicted. Nothing writes it to disk or to logs.
 5. **Sealing.** `Vault.seal` is AES-256-GCM with a random nonce and an `aad` label naming what the blob is, so one kind can't be passed off as another. `Vault.pid` is an HMAC that turns a jid into an opaque, stable id.
 

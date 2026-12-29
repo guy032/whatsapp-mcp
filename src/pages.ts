@@ -14,11 +14,15 @@ export function messagePage(title: string, text: string, status?: { href: string
   return page(title, `<h1>${esc(title)}</h1><p>${esc(text)}</p>${status ? `<a class="button" href="${esc(status.href)}">${esc(status.label)}</a>` : ''}`);
 }
 
+/** How long an agent's access lasts after it was approved. The approval page says it and index.ts enforces it. */
+export const ACCESS_DAYS = 90;
+
 /** `notice`: HTML a deployment puts above the button (see extension.ts), e.g. that signups are closed. Never user input. */
 export function consentPage(clientName: string, signInUrl: string, notice = '') {
   return page('Allow access', `
-<h1>Give ${esc(clientName)} read access?</h1>
+<h1>Give ${esc(clientName)} read access for ${ACCESS_DAYS} days?</h1>
 <p>It will be able to search and read your WhatsApp messages, and to save names for phone numbers. It can't send anything.</p>
+<p>After ${ACCESS_DAYS} days it has to ask you again. You can end its access sooner, under Agents on this server's page.</p>
 ${notice ? `<p class="notice">${notice}</p>` : ''}
 <a class="button" href="${esc(signInUrl)}">Continue</a>
 <p class="muted" style="margin-top:20px"><a href="/privacy">Privacy policy</a> and <a href="/tos">terms of service</a></p>`);

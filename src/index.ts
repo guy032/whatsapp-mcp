@@ -13,7 +13,7 @@ import { WhatsAppStore } from './whatsapp-do.js';
 import { handleMcp } from './mcp.js';
 import { addNumber, removeNumber } from './numbers.js';
 import { ext, maxNumbers } from './extension.js';
-import { consentPage, loginPage, messagePage, pairPage } from './pages.js';
+import { ACCESS_DAYS, consentPage, loginPage, messagePage, pairPage } from './pages.js';
 import { completeOauth, dashboardExtra, eraseAccount, html, proceed } from './account.js';
 import { notify, type NotifyEnv } from './notify.js';
 import { CANARY_CRON, check, runCanary } from './canary.js';
@@ -34,6 +34,8 @@ export { Registry } from './registry.js';
 
 export interface Env extends AuthEnv, NotifyEnv {
   OAUTH_PROVIDER: OAuthHelpers;
+  /** Caps app registrations per address (wrangler.jsonc). Optional. */
+  REGISTER_LIMIT?: RateLimit;
   /** Optional secret for machine access to /debug. 32+ random characters. */
   PIN?: string;
   /** Shown on the privacy page as who runs this server. Optional. */
@@ -60,6 +62,12 @@ const cookieValue = (r: Request, name: string) => r.headers.get('cookie')?.split
 const bearer = (r: Request) => r.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];
 const plain = (title: string, msg: string, status: number) => html(messagePage(title, msg), status);
 const zone = (r: Request) => ((r as any).cf?.timezone as string | undefined) ?? 'UTC';
+
+/** Only Claude may be let in. An approval always ends at one of these addresses, so no other app can end up with a token. */
+const CLAUDE = ['https://claude.ai', 'https://claude.com'];
+const isClaude = (uri: string) => {
+  try { return CLAUDE.includes(new URL(uri).origin); } catch { return false; }
+};
 
 function pinOk(request: Request, env: Env) {
   // x-debug-token is the same PIN under a name a credential proxy can inject (a cloud agent's environment)
@@ -104,6 +112,7 @@ const ownerHandler = {
     if (path === '/authorize') {
       const oauth = await env.OAUTH_PROVIDER.parseAuthRequest(request);
       const client = await env.OAUTH_PROVIDER.lookupClient(oauth.clientId);
+      if (!isClaude(oauth.redirectUri)) return plain('Not allowed', 'This server only lets Claude in.', 403);
       return html(consentPage(client?.clientName ?? 'An app', await startSignIn(env, url.origin, { oauth })));
     }
     if (path === '/setup') {
@@ -287,17 +296,29 @@ const oauth = new OAuthProvider({
   tokenEndpoint: '/token',
   clientRegistrationEndpoint: '/register',
   scopesSupported: ['whatsapp', 'offline_access'],
-  refreshTokenTTL: 10 * 365 * 24 * 60 * 60,
+  allowPlainPKCE: false, // the package allows the weaker kind unless told not to
+  // An agent's access ends this long after it was approved, however much it is used. Then it asks to sign in again.
+  refreshTokenTTL: ACCESS_DAYS * 24 * 60 * 60,
 });
 
 export default {
-  fetch: (request: Request, env: Env, ctx: ExecutionContext) => {
+  fetch: async (request: Request, env: Env, ctx: ExecutionContext): Promise<Response> => {
     // Sign-in cookies are Secure, so a browser drops them over plain http and signing in loops. Send http to https,
     // except on a local dev server.
     const url = new URL(request.url);
     if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
       url.protocol = 'https:';
       return Response.redirect(url.toString(), 301);
+    }
+    // Every registration writes to KV and needs no login, so cap it per address before it reaches the OAuth provider.
+    if (env.REGISTER_LIMIT && request.method === 'POST' && url.pathname === '/register') {
+      const { success } = await env.REGISTER_LIMIT.limit({ key: request.headers.get('cf-connecting-ip') ?? 'unknown' });
+      if (!success) {
+        return Response.json(
+          { error: 'too_many_requests', error_description: 'Too many registrations from this address. Try again in a minute.' },
+          { status: 429, headers: { 'retry-after': '60', 'cache-control': 'no-store' } },
+        );
+      }
     }
     return oauth.fetch(request, env, ctx);
   },
