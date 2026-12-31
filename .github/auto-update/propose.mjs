@@ -10,15 +10,22 @@
  */
 import { copyFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { BAILEYS, DAY, FILES, WAIT_DAYS, WATCHED, changes, git, inServer, newer, output, pack, plain, readJson, registry, run, sameLine, shortHash, summary, tempDir } from './lib.mjs';
+import { BAILEYS, DAY, FILES, WAIT_DAYS, WATCHED, affects, changes, git, inServer, newer, output, pack, plain, readJson, registry, replaced, run, sameLine, shortHash, summary, tempDir } from './lib.mjs';
 import { checkFiles, checkVersions } from './guard.mjs';
 import { github, recentIds, upstreamReadTo } from './history.mjs';
 
 const { WHATSAPP = 'unknown', FAST_LANE = '', WEEKLY = '', UPSTREAM } = process.env;
 const weekly = WEEKLY === 'true' || new Date().getUTCDay() === 1;
 const fastLane = FAST_LANE === 'on';
-/** Worth taking a very new release for, or a word with the owner. */
+/** Worth taking a very new release for. */
 const serious = (f) => f.severity === 'critical' || (f.server && f.severity === 'high');
+/** Packages that wrangler.jsonc swaps for our own code, so a flaw in one can't be reached in the server. */
+const swapped = replaced();
+/**
+ * Whether a flaw can at worst slow or stop the server, going by its published score. Pausing the server for one of
+ * those would only do the damage ourselves. A flaw without a readable score counts as worse.
+ */
+const onlyStops = (vector) => /^CVSS:3\.[01]\/.*\/C:N\/I:N\//.test(vector ?? '') || /^CVSS:4\.0\/.*\/VC:N\/VI:N\/.*\/SC:N\/SI:N\//.test(vector ?? '');
 const cutoff = (days) => new Date(Date.now() - days * DAY).toISOString();
 const npm = (dir, ...args) => run('npm', [...args, '--package-lock-only', '--ignore-scripts', '--no-fund', '--registry=https://registry.npmjs.org/'], { cwd: dir });
 
@@ -29,7 +36,7 @@ function copy(from) {
 }
 const load = (dir) => ({ pkg: readJson(join(dir, 'package.json')), lock: readJson(join(dir, 'package-lock.json')) });
 
-/** What the public database says about the versions in a lockfile. */
+/** What the public database says about the versions in a lockfile, with the installed copies each flaw is in. */
 function audit(dir) {
   let text;
   try { text = npm(dir, 'audit', '--json'); } catch (e) { text = e.stdout; } // npm exits 1 when it finds something
@@ -41,8 +48,12 @@ function audit(dir) {
     for (const via of v.via) {
       if (typeof via === 'string') continue;
       const key = `${via.url} ${via.name}`;
-      const server = v.nodes.some((n) => packages[n] && inServer(packages[n]));
-      flaws.set(key, { advisory: plain(via.url, 120), package: via.name, severity: via.severity, title: plain(via.title, 160), affected: plain(via.range, 80), server });
+      const copies = v.nodes.filter((n) => affects(via.range, packages[n]?.version));
+      const server = !swapped.has(via.name) && copies.some((n) => !packages[n] || inServer(packages[n]));
+      flaws.set(key, {
+        advisory: plain(via.url, 120), package: via.name, severity: via.severity, title: plain(via.title, 160), affected: plain(via.range, 80),
+        server, build: copies.some((n) => !packages[n] || !inServer(packages[n])), copies: copies.length, onlyStops: onlyStops(via.cvss?.vectorString),
+      });
     }
   }
   return { flaws, report };
@@ -71,8 +82,9 @@ async function candidate(name, current, days) {
  */
 async function fixFlaws(open) {
   let best = null;
+  const count = (flaws) => [...flaws.values()].reduce((sum, f) => sum + f.copies, 0);
   for (const days of [WAIT_DAYS, 3, 1, 0]) {
-    const remaining = best ? best.left.map((k) => open.get(k)) : [...open.values()];
+    const remaining = [...(best?.left ?? open).values()];
     if (days < 3 && !remaining.some(serious)) break;
     const dir = copy(best?.dir ?? '.');
     try {
@@ -85,10 +97,11 @@ async function fixFlaws(open) {
         const to = await candidate(name, lock.packages[`node_modules/${name}`].version, days);
         if (to) setVersion(dir, name, to, days);
       }
-      const left = [...audit(dir).flaws.keys()];
-      if (left.some((k) => !open.has(k))) continue; // never trade one flaw for another
-      if (left.length < (best?.left.length ?? open.size)) best = { dir, left, days };
-      if (!left.length) break;
+      const left = audit(dir).flaws;
+      // Never trade one flaw for another. A copy fixed counts, even while a build tool still holds another one.
+      if ([...left].some(([k, f]) => !open.has(k) || f.copies > open.get(k).copies || (f.server && !open.get(k).server))) continue;
+      if (count(left) < count(best?.left ?? open)) best = { dir, left, days };
+      if (!left.size) break;
     } catch (e) {
       console.log(`Releases at least ${days} days old: ${plain(e.message)}`);
     }
@@ -98,14 +111,14 @@ async function fixFlaws(open) {
 
 const current = load('.');
 const { flaws: open } = audit('.');
-let kind = 'none', dir = null, unfixed = [...open.values()], note = '';
+let kind = 'none', dir = null, left = open, note = '';
 
 if (open.size) {
   const best = await fixFlaws(open);
   if (best) {
     kind = 'security';
     dir = best.dir;
-    unfixed = best.left.map((k) => open.get(k));
+    left = best.left;
     note = `releases at least ${best.days} days old`;
   }
 }
@@ -163,12 +176,14 @@ if (patch && process.env.GITHUB_REPOSITORY) {
   if (heldBefore) patch = '';
 }
 
-const fixed = [...open.values()].filter((f) => !unfixed.includes(f));
+const unfixed = [...left.values()];
+const fixed = [...open].filter(([k, f]) => f.copies > (left.get(k)?.copies ?? 0)).map(([, f]) => f);
 const details = {
   kind, note, blocked, heldBefore, facts, fixed, unfixed,
   serious: { fixed: fixed.filter(serious).length > 0, unfixed: unfixed.filter(serious).map((f) => ({ ...f, id: shortHash(f.advisory + f.package) })) },
   newerBaileys: refused ? await candidate(BAILEYS, version(BAILEYS), 0) : null,
 };
+if (details.newerBaileys) details.newerBaileysOn = new Date(Date.parse((await registry(BAILEYS)).time[details.newerBaileys]) + WAIT_DAYS * DAY).toISOString().slice(0, 10);
 if (process.env.DETAILS_FILE) writeFileSync(process.env.DETAILS_FILE, JSON.stringify(details, null, 1));
 
 // Upstream's news: everything since the last reading, or since this copy and upstream last had the same code.
@@ -195,7 +210,7 @@ output({
 summary([
   `### ${{ none: 'No update needed', security: 'Security fix', routine: 'Possible update', baileys: 'Update to stay connected', 'baileys-fast': 'Urgent update to stay connected' }[kind]}`,
   `- Known flaws now: ${open.size}. Left after this change: ${unfixed.length}.`,
-  ...unfixed.map((f) => `- No fix found yet: ${f.package}, ${f.severity}, ${f.server ? 'in the server' : 'build tools only'}. ${f.title}`),
+  ...unfixed.map((f) => `- No fix found yet: ${f.package}, ${f.severity}, ${f.server ? 'in the server' : f.build ? 'build tools only' : 'not used, our own code stands in for it'}. ${f.title}`),
   ...facts.map((f) => `- ${f.name} ${f.from ?? '(new)'} to ${f.to}${f.daysOld === undefined ? '' : `, ${f.daysOld} days old`}`),
   ...(blocked ? [`- Stopped by a fixed rule: ${blocked}`] : []),
   ...(heldBefore ? ['- Held back before, so it waits.'] : []),

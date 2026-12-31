@@ -1,7 +1,7 @@
 /** Shared by the automatic-update scripts. Only Node built-ins: some of these run where the AI sign-in is. */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdtempSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -24,6 +24,12 @@ export const shortHash = (text) => createHash('sha256').update(text).digest('hex
 /** One line, plain characters, bounded. Used on any text that came from a stranger or a model. */
 export const plain = (text, max = 400) =>
   String(text ?? '').replace(/[^\x20-\x7e]+/g, ' ').replace(/[`<>[\]|@]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+
+/** The same, cut between words. */
+export function short(text, max) {
+  const line = plain(text, 5_000);
+  return line.length <= max ? line : `${line.slice(0, max - 3).replace(/\s+\S*$/, '')}...`;
+}
 
 /** Hands values to later jobs. A line break in one could add another, so that is refused. */
 export function output(values) {
@@ -53,6 +59,44 @@ export function newer(a, b) {
 export function sameLine(a, b) {
   const [x, y] = [parse(a), parse(b)];
   return Boolean(x && y && x[0] === y[0] && (x[0] > 0 || x[1] === y[1]));
+}
+
+/**
+ * Whether a version is inside a range as the advisory database writes them: ">=8.0.0 <8.23.2 || 9.0.0". Anything it
+ * can't read counts as inside, so a flaw is never missed over its spelling.
+ */
+export function affects(range, version) {
+  if (!parse(version)) return true;
+  return String(range).split('||').some((part) => {
+    const text = part.trim();
+    if (text === '*') return true;
+    const tests = [...text.matchAll(/(<=|>=|<|>|=)?\s*(\d+\.\d+\.\d+)(?=\s|$)/g)];
+    if (!tests.length || tests.map((t) => t[0]).join('').replace(/\s/g, '') !== text.replace(/\s/g, '')) return true;
+    return tests.every(([, how = '=', than]) => {
+      const [above, below] = [newer(version, than), newer(than, version)];
+      return { '<': below, '<=': !above, '>': above, '>=': !below, '=': !above && !below }[how];
+    });
+  });
+}
+
+/**
+ * Packages whose code never reaches the server, because wrangler.jsonc puts one of our own files in their place. Only
+ * a file that is in the repository and imports nothing but Node's own modules counts: others still use the package.
+ */
+export function replaced(dir = '.') {
+  try {
+    const text = readFileSync(join(dir, 'wrangler.jsonc'), 'utf8')
+      .replace(/("(?:\\.|[^"\\])*")|\/\/.*|\/\*[\s\S]*?\*\//g, (_, string) => string ?? '').replace(/,(?=\s*[}\]])/g, '');
+    return new Set(Object.entries(JSON.parse(text).alias ?? {}).filter(([, file]) => {
+      if (!file.startsWith('./') || !existsSync(join(dir, file))) return false;
+      const code = readFileSync(join(dir, file), 'utf8');
+      const uses = [...code.matchAll(/\b(?:from|import|require)\s*\(?\s*(['"`])(.*?)\1/g)].map((m) => m[2]);
+      const dynamic = /\b(?:import|require)\s*\(\s*[^'"`\s]/.test(code);
+      return !dynamic && uses.every((u) => u.startsWith('node:'));
+    }).map(([name]) => name));
+  } catch {
+    return new Set(); // can't tell, so everything counts as in the server
+  }
 }
 
 const cache = new Map();
