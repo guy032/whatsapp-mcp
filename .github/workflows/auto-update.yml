@@ -230,7 +230,7 @@ jobs:
           SHA: ${{ needs.release.outputs.sha }}
 
   upstream:
-    name: Read upstream (${{ needs.look.outputs.upstream_head }})
+    name: Read upstream
     needs: look
     if: ${{ !cancelled() && needs.look.outputs.upstream_head != '' }}
     runs-on: ubuntu-24.04
@@ -264,6 +264,8 @@ jobs:
           ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
           ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
           REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
+      - name: Remember (${{ needs.look.outputs.upstream_head }})
+        run: 'true'
 
   report:
     name: Sum up
@@ -276,7 +278,6 @@ jobs:
       actions: read
     outputs:
       alert: ${{ steps.report.outputs.alert }}
-      text: ${{ steps.report.outputs.text }}
       held: ${{ steps.report.outputs.held }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -305,30 +306,40 @@ jobs:
           UPSTREAM_SUMMARY: ${{ needs.upstream.outputs.summary }}
           UPSTREAM_HEAD: ${{ needs.look.outputs.upstream_head }}
 
-  # The names of the next two are how later runs remember. See history.mjs.
+  # Steps named "Remember" are how later runs know what was done. See history.mjs.
   held:
-    name: Held (${{ needs.report.outputs.held }})
+    name: Held back
     needs: report
     if: ${{ !cancelled() && needs.report.outputs.held != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: 'true'
+      - name: Remember (${{ needs.report.outputs.held }})
+        run: 'true'
 
-  # Fails on purpose: a failed run is what makes GitHub send its owner an email.
+  # Fails on purpose: a failed run is what makes GitHub send its owner an email. That email holds the names of the
+  # jobs and no other text, so each decision gets a job, named with the question, both answers and a suggestion.
   alert:
-    name: Needs your decision (${{ needs.report.outputs.alert }})
+    name: "Needs your decision: ${{ matrix.decision.text }}"
     needs: report
     if: ${{ !cancelled() && needs.report.outputs.alert != '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        decision: ${{ fromJSON(needs.report.outputs.alert || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: |
-          printf '### Needs your decision\n%s\n' "$TEXT" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remember (${{ matrix.decision.ids }})
+        run: 'true'
+      - name: Tell the owner
+        run: |
+          printf '### Needs your decision\n%s\n\nTo answer, tell Claude yes or no.\n' "$PAGE" >> "$GITHUB_STEP_SUMMARY"
           printf '::error title=Needs your decision::%s\n' "$TEXT"
           exit 1
         env:
-          TEXT: ${{ needs.report.outputs.text }}
+          TEXT: ${{ matrix.decision.text }}
+          PAGE: ${{ matrix.decision.page }}
 
   alive:
     name: Keep the clock running

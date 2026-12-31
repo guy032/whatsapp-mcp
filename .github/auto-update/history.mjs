@@ -1,6 +1,7 @@
 /**
- * What earlier runs did, read back from GitHub's own record of them. The names of finished jobs are the only memory
- * this automation has, so nothing extra is stored: "Held (id)", "Needs your decision (id id)", "Read upstream (sha)".
+ * What earlier runs did, read back from GitHub's own record of them. That is the only memory this automation has, so
+ * nothing extra is stored: the jobs "Held back", "Needs your decision" and "Read upstream" each have a step named
+ * "Remember (id id)". It's a step because GitHub's email lists job names, and those are for the owner to read.
  */
 import { DAY } from './lib.mjs';
 
@@ -32,14 +33,18 @@ export async function* pastRuns(limit = 100) {
   }
 }
 
-const ids = (name) => /\(([0-9a-f ]+)\)$/.exec(name)?.[1].split(' ') ?? [];
+/** What a job remembered. Runs from before 2027 had it in the job's own name. */
+function remembered(job) {
+  const name = job.steps?.map((s) => s.name).find((n) => n.startsWith('Remember (')) ?? job.name;
+  return /\(([0-9a-f ]+)\)$/.exec(name)?.[1].split(' ') ?? [];
+}
 
 /** The ids that jobs with this name carried in the last week. The half day of slack lets a weekly retry happen. */
 export async function recentIds(prefix, days = 6.5) {
   const found = new Set();
   for await (const run of pastRuns(days > 30 ? 100 : 30)) {
     if (run.at < Date.now() - days * DAY) break;
-    for (const job of run.jobs) if (job.name.startsWith(prefix)) ids(job.name).forEach((id) => found.add(id));
+    for (const job of run.jobs) if (job.name.startsWith(prefix)) remembered(job).forEach((id) => found.add(id));
   }
   return found;
 }
@@ -70,7 +75,7 @@ export async function refusedLastTime() {
 export async function upstreamReadTo() {
   for await (const run of pastRuns(100)) {
     const job = run.jobs.find((j) => j.name.startsWith('Read upstream') && j.conclusion === 'success');
-    if (job) return ids(job.name)[0] ?? null;
+    if (job) return remembered(job)[0] ?? null;
   }
   return null;
 }

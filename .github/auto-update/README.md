@@ -12,7 +12,7 @@ Keeps this copy's packages patched without anyone watching. It runs once a day i
 | **Baileys, to stay connected** | WhatsApp refuses the version this copy announces | Two weeks in public use, checks, and the new version gets through to WhatsApp. |
 | **Baileys, urgent** | WhatsApp refuses the version and the server's own fallback too | Off unless the repository variable `BAILEYS_FAST_LANE` is `on`. Then the two weeks are skipped, and everything else still applies. |
 
-Serious means critical, or high in a package that runs in the server. Everything goes in as one commit on `main`, which
+Serious means critical, or high in a package whose code runs in the server. Everything goes in as one commit on `main`, which
 Cloudflare deploys. If Cloudflare can't build it, the commit is taken back out, and the server keeps running the
 version before it.
 
@@ -33,15 +33,31 @@ owner hears about them only if one fixes something that matters for a private co
 
 ## When the owner gets an email
 
-GitHub emails about a failed run, so the job "Needs your decision" fails on purpose. The reason is on the run's page.
-The same reason comes back at most once a week.
+Only when there is something serious to decide. GitHub emails about a failed run, so the job "Needs your decision" fails
+on purpose. That email shows the names of a run's jobs and none of their text, so each decision gets a job of its own,
+and its name is the whole message: the question, what yes and no each mean, and which one is suggested. The run's page
+says a little more. To answer, tell Claude yes or no. The same decision comes back at most once a week.
 
-- A serious flaw has no fix, or its fix was held back or failed the checks.
-- WhatsApp refused the connection two days in a row.
-- An update didn't build and couldn't be taken back, or Cloudflare never confirmed it.
-- Upstream fixed something that matters here.
-- The lock in front of the server is open (daily until it's closed; only if `SERVER_URL` is set).
-- Part of this automation failed three times in a row.
+| What happened | What there is to decide |
+| --- | --- |
+| A serious flaw that could open the server has no fix yet | Pause the server until there is one? |
+| The same, or a critical one, in a tool that only builds the server | Stop putting changes live until there is a fix? |
+| A fix for a serious flaw was held back or failed | Have Claude look at it? |
+| WhatsApp refused the connection two days in a row, and a newer library is out | Put it in early, or have Claude repair it? |
+| An update didn't build and couldn't be taken back, or Cloudflare never confirmed it | Have Claude sort it out? |
+| Upstream fixed something that matters here | Take it over? |
+| The lock in front of the server is open (daily until it's closed; only if `SERVER_URL` is set) | Switch the server off until it's repaired? |
+| Part of this automation failed three times in a row | Have Claude repair it? |
+
+These stay on the run's page, because an answer would change nothing:
+
+- A flaw in a package that never reaches the server, because `wrangler.jsonc` puts our own code in its place.
+- A flaw that can at worst slow or stop the server, going by its published score. Pausing the server would do the same
+  damage. A flaw without a readable score counts as worse.
+- WhatsApp refuses the connection, but no newer library is out.
+
+Each installed copy of a package is looked at by itself, so the copy in the server gets its fix even while a build tool
+still holds an older one.
 
 ## Switching it on
 
